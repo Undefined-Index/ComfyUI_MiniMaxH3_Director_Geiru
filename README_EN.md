@@ -1,7 +1,6 @@
 # ComfyUI MiniMax H3 Director Geiru
 
-Multi-segment AV timeline director for **official ComfyUI MiniMax-H3**.  
-Geiru fork maintained by Undefined-Index. [Upstream Director by AIMixer](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director)
+Modified based on ** ComfyUI_MiniMaxH3_Director**, replacing the original inter-segment guidance with Geiru protection to fix flickering, dimming, and quality loss between segments.
 
 **中文文档** → [README.md](README.md)
 
@@ -20,9 +19,7 @@ Enable **Adaptive Context Noise** to use the configured Context Noise as a ceili
 
 1. Keep Geiru connected and wire **MiniMax H3 Director SelfLift** to the Director's `selflift` input.
 2. Select the H3 3D latent upscaler in SelfLift. Put the weights in `ComfyUI/models/latent_upscale_models/` and use Euler. With eight steps, a scale of 0.5 and two high-resolution steps give six low-resolution steps, a 3D lift, and two high-resolution steps.
-3. For a segment that carries context, check the protection and restoration logs for `stage=selflift_low` and `stage=selflift_high`. The Geiru defaults are 0.8 Context Noise and 10 Keystone Attention. When Capstone is enabled, Late Lock counts steps across both stages. A setting of 4 enables it from step 5.
 
-The standard first pass has been run on a cloud GPU. SelfLift and cache recovery passed CPU integration tests. Production model quality and GPU resource use still need cloud validation.
 
 [Installation and updates](#installation) · [Architecture](docs/geiru/ARCHITECTURE.md) · [Cloud validation](docs/geiru/CLOUD_TEST.md)
 

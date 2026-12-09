@@ -14,6 +14,8 @@ This fork integrates Geiru Toneido's Keystone, Keystone Attention, and Context N
 3. Connect **H3 Director Geiru Protection** to `geiru_protection`. The defaults are 0.8 Context Noise and 10 Keystone Attention. The Director's redraw strength applies to the original mode.
 4. Switch `enabled` off for the original A/B baseline. Keep the inputs and sampling settings fixed and use separate cache names.
 
+Enable **Adaptive Context Noise** to use the configured Context Noise as a ceiling. Geiru uses the context actually available in each segment. When Keystone Attention has just one carried slot, as with a five-frame overlap, the strength is capped at 0.4. A typical 22-frame overlap uses the configured strength. The toggle is off by default, and adjustments appear in the `Context Noise adaptive` log.
+
 ### Using SelfLift with Geiru
 
 1. Keep Geiru connected and wire **MiniMax H3 Director SelfLift** to the Director's `selflift` input.

@@ -67,7 +67,11 @@ def _scope(config, plan, prompt, node_id):
     }
     ref_files = {name: _file_stamp(folder_paths.get_annotated_filepath(name)) for name in refs}
     selflift = selflift_enabled(plan)
-    key = (CACHE_VERSION, asdict(config), _input_graph(prompt or {}, node_id, selflift=selflift), mapping, ref_files)
+    settings = asdict(config)
+    if not config.adaptive_context_noise:
+        # Preserve the cache fingerprint for workflows using the manual setting.
+        settings.pop("adaptive_context_noise")
+    key = (CACHE_VERSION, settings, _input_graph(prompt or {}, node_id, selflift=selflift), mapping, ref_files)
     if selflift:
         model_name = plan.selflift.get("h3_latent_model")
         weight = folder_paths.get_full_path(LATENT_UPSCALE_FOLDER, model_name) if model_name else None
@@ -89,6 +93,7 @@ class ProtectionConfig:
     head_chunks: int
     capstone: bool
     late_lock: int
+    adaptive_context_noise: bool = False
 
     def start(self, plan, *, prompt, node_id):
         if not (1 <= self.keystone_source <= 99999 and 1 <= self.keystone_attention <= 100000

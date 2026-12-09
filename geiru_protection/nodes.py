@@ -27,14 +27,19 @@ class H3DirectorGeiruProtection(io.ComfyNode):
                 io.Boolean.Input("capstone", default=False, tooltip="Show the source's last single-frame slot at the back."),
                 io.Int.Input("late_lock", default=4, min=0, max=200,
                              tooltip="Steps before Capstone appears on the full schedule, including both SelfLift stages. 0 starts with it."),
+                io.Boolean.Input(
+                    "adaptive_context_noise", display_name="Adaptive Context Noise", default=False, optional=True,
+                    tooltip="Use Context Noise as an upper limit. When Keystone Attention has only one carried slot, "
+                            "cap its noise at 0.4. Uses the actual context of each segment.",
+                ),
             ],
             outputs=[Protection.Output(display_name="protection")],
         )
 
     @classmethod
     def execute(cls, enabled, keystone, keystone_attention, context_noise, context_noise_fade,
-                keystone_source, head_chunks, capstone, late_lock):
+                keystone_source, head_chunks, capstone, late_lock, adaptive_context_noise=False):
         return io.NodeOutput(ProtectionConfig(
             enabled, keystone, keystone_attention, context_noise, context_noise_fade,
-            keystone_source, head_chunks, capstone, late_lock,
+            keystone_source, head_chunks, capstone, late_lock, adaptive_context_noise=adaptive_context_noise,
         ))

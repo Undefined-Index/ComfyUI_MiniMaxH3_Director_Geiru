@@ -180,6 +180,9 @@ class Integration(unittest.TestCase):
         self.assertEqual(registry.NODE_DISPLAY_NAME_MAPPINGS["H3DirectorGeiruProtection"], "H3 Director Geiru Protection")
         self.assertNotIn("H3ClownKeyframe", registry.NODE_CLASS_MAPPINGS)
         self.assertEqual(config().keystone_attention, 10.)
+        toggle_type, toggle_options = GEIRU_NODE.INPUT_TYPES()["optional"]["adaptive_context_noise"]
+        self.assertEqual(toggle_type, "BOOLEAN")
+        self.assertIs(toggle_options["default"], False)
         with patch.object(adapter, "GEIRU_INIT", self.out / "missing-submodule"):
             self.assertNotIn("H3ClownKeyframe", registry.NODE_CLASS_MAPPINGS)
             old = self.run_plan(make_plan([22, 22]), None, node_id="old")
@@ -222,6 +225,34 @@ class Integration(unittest.TestCase):
         self.assertEqual(sizes, [0, 1, 1])
         self.assertTrue(any("source_slot=5 late_lock=1" in line for line in logs.output))
         self.assertTrue(any("Capstone observed" in line for line in logs.output))
+
+    def test_adaptive_context_noise_uses_actual_prefix(self):
+        settings, = GEIRU_NODE.execute(
+            True, True, 10., .8, "linear", 1, 0, False, 4, adaptive_context_noise=True,
+        ).args
+        for progressive in (False, True):
+            with self.subTest(selflift=progressive):
+                # The requested overlap is 22 frames. The first clip can only supply 5.
+                plan = make_plan([5, 22, 22])
+                stages = ("first_pass",)
+                if progressive:
+                    plan.selflift, = SELFLIFT().pack(latent_upscale_model=TestLatentUpscaler())
+                    stages = ("selflift_low", "selflift_high")
+                with self.assertLogs("H3DirectorGeiru", level="INFO") as logs:
+                    out = self.run_plan(plan, settings, cache_name=f"adaptive-{progressive}", steps=3)
+                self.assertEqual(out[4], [5, 22, 22])
+                for stage in stages:
+                    marker = f"Segment 2 stage={stage}"
+                    self.assertTrue(any(
+                        marker in line and "Context Noise adaptive strength=0.4 configured=0.8 prefix_slots=2" in line
+                        for line in logs.output
+                    ))
+                    self.assertTrue(any(
+                        marker in line and "protection=Keystone, Context Noise, Keystone Attention restored_slots=[0, 1]" in line
+                        for line in logs.output
+                    ))
+                normal_ramps = [line for line in logs.output if "Segment 3 Context Noise prepared ramp={1: 0.8" in line]
+                self.assertEqual(len(normal_ramps), len(stages))
 
     def test_selflift_keystone_on_both_canvases_and_clean_prefix_at_lift(self):
         # At 128 to 96 pixels, bilinear interpolation can round a binary mask below 1.

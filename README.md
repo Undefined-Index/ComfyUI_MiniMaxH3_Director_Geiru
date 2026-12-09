@@ -13,6 +13,8 @@
 3. 把 **H3 Director Geiru Protection** 接入 `geiru_protection`。默认 Context Noise 为 0.8，Keystone Attention 为 10。导演台「重绘幅度」只在原版「引导+重绘」下生效。
 4. 关闭 Geiru 节点的 `enabled` 即可跑原版 A/B 基线。两次保持相同输入和采样设置，使用不同缓存名。
 
+开启 **Adaptive Context Noise** 后，填写的 Context Noise 是上限。Geiru 按每段实际写入的上下文计算强度。Keystone Attention 只剩一个上下文槽位可用时（例如 5 帧衔接），强度最高为 0.4。常规的 22 帧衔接用填写的值。自适应默认关闭，开启后的调整会记录在 `Context Noise adaptive` 日志里。
+
 ### 与 SelfLift 一起使用
 
 1. 保留 Geiru 连线，再把 **MiniMax H3 Director SelfLift** 接到导演台的 `selflift` 口。

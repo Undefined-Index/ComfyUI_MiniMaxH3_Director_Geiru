@@ -80,9 +80,21 @@ class SegmentProtection:
         for key in (PREFIX_STEPS_KEY, CONTINUE_SEAM_KEY, PREFIX_LATENT_SOURCE_KEY):
             data.pop(key, None)
         config = self.config
+        keystone_active = self.anchor is not None and config.keystone
+        balance_attention = abs(config.keystone_attention - 1.0) >= 1e-6
+        strength = config.context_noise
+        if config.adaptive_context_noise:
+            if self.prefix_steps == 1:
+                strength = 0.0
+            elif self.prefix_steps == 2 and keystone_active and balance_attention:
+                # Slot 0 is Keystone. The only carried slot must stay below 0.5 noise.
+                strength = min(strength, 0.4)
+            if strength != config.context_noise:
+                log.info("Segment %d stage=%s Context Noise adaptive strength=%g configured=%g prefix_slots=%d",
+                         self.shot, self.stage, strength, config.context_noise, self.prefix_steps)
         m = model
-        if config.context_noise > 0:
-            data, ramp = self.noise._ramp(data, config.context_noise, True, config.context_noise_fade)
+        if strength > 0:
+            data, ramp = self.noise._ramp(data, strength, True, config.context_noise_fade)
             if not ramp:
                 raise ValueError(f"Geiru segment {self.shot}: Context Noise has no eligible held slot. "
                                  "Increase the Director overlap or set Context Noise to 0.")
@@ -123,8 +135,7 @@ class SegmentProtection:
         if self.originals and not m.get_wrappers(WrappersMP.OUTER_SAMPLE, RESTORE_KEY):
             raise RuntimeError(f"Geiru segment {self.shot}: the restore wrapper was not registered.")
 
-        has_attention_anchor = self.anchor is not None and (config.keystone or self.capstone_expected)
-        if has_attention_anchor and abs(config.keystone_attention - 1.0) >= 1e-6:
+        if (keystone_active or self.capstone_expected) and balance_attention:
             chosen = self.attention.parse_blocks(self.attention.LIGHTING_BLOCKS)
             diffusion = m.get_model_object("diffusion_model")
             if len(getattr(diffusion, "blocks", ())) <= max(chosen):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+# Modified for the optional H3 Director Geiru sampling extension.
+
 import comfy.samplers
 
 from ..director.executor_core import execute_director_plan_core
@@ -70,6 +72,10 @@ class MiniMaxH3Director:
                 **director_timeline_required_inputs(),
             },
             "optional": {
+                "geiru_protection": (
+                    "MMX_DIR_GEIRU_PROTECTION",
+                    {"tooltip": "Optional H3 Director Geiru Protection configuration for single-pass RV2V."},
+                ),
                 "i2v_groups": (
                     "MMX_DIR_GROUP",
                     {
@@ -202,7 +208,7 @@ class MiniMaxH3Director:
                     },
                 ),
             },
-            "hidden": {"unique_id": "UNIQUE_ID"},
+            "hidden": {"unique_id": "UNIQUE_ID", "prompt": "PROMPT"},
         }
 
     @classmethod
@@ -213,6 +219,7 @@ class MiniMaxH3Director:
                 "video_vae": "VAE",
                 "audio_vae": "VAE",
                 "clip": "CLIP",
+                "geiru_protection": "MMX_DIR_GEIRU_PROTECTION",
             }
             for name, want in expected.items():
                 got = input_types.get(name)
@@ -333,6 +340,8 @@ class MiniMaxH3Director:
         export_source_images=False,
         export_pre_face_refine=False,
         cache_name="",
+        geiru_protection=None,
+        prompt=None,
         **kwargs,
     ):
         del kwargs
@@ -381,6 +390,8 @@ class MiniMaxH3Director:
                     clear_vram_before_face_refine=clear_vram_before_face_refine,
                     clear_vram_before_decode=clear_vram_before_decode,
                     export_pre_face_refine=export_pre_face_refine,
+                    sampling_extension=geiru_protection,
+                    prompt=prompt,
                 )
             )
 

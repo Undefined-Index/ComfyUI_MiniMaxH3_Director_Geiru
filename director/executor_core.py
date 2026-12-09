@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+# Modified for the optional H3 Director Geiru sampling extension.
+
+from contextlib import nullcontext
+
 import gc
 import logging
 import time
@@ -97,6 +101,7 @@ from .segment_continuity import (
     is_continue_mode,
     is_continuity_active,
     match_export_opening_grade,
+    match_clip_to_gen_length,
     resolve_prev_segment_output,
 )
 from .vram_cleanup import cleanup_before_decode, cleanup_segment_vram
@@ -430,6 +435,8 @@ def execute_director_plan_core(
     clear_vram_before_face_refine: bool = False,
     clear_vram_before_decode: bool = False,
     export_pre_face_refine: bool = False,
+    sampling_extension=None,
+    prompt=None,
 ) -> tuple[
     torch.Tensor,
     list[torch.Tensor],
@@ -457,6 +464,13 @@ def execute_director_plan_core(
     plan.sample_sigmas_linked = first_pass_sigmas is not None
     plan.sample_shift_video = float(shift_video)
     plan.sample_shift_audio = float(shift_audio)
+    protection = (
+        sampling_extension.start(plan, prompt=prompt, node_id=progress_node_id)
+        if sampling_extension is not None and sampling_extension.enabled else None
+    )
+    plan.sampling_extension = protection
+    if protection is not None and not node_id:
+        raise ValueError("Geiru protection needs a Director cache name or node ID for segment recovery.")
     audio_mode = resolve_audio_mode(plan)
     decode_audio = audio_mode == AUDIO_MODE_GENERATE
     # UI toggle on the player bar (timeline.liveTaePreview); default off.
@@ -501,6 +515,8 @@ def execute_director_plan_core(
     segment_audios: list[dict[str, Any]] = []
     skipped_no_cache: list[int] = []
     reports: list[str] = [plan_summary(plan), "", "Execution path: ComfyUI official MiniMax H3"]
+    if protection is not None:
+        reports.append("Geiru: masked AV prefix with exact RV2V export length.")
     if first_pass_sigmas is not None:
         sigma_steps = max(0, len(first_pass_sigmas) - 1)
         reports.append(
@@ -590,13 +606,15 @@ def execute_director_plan_core(
             for seg in all_segments
             if seg.index > 0 and not getattr(seg, "continuity_from_prev", True)
         ]
-        mode_label = "guide+redraw" if is_continue_mode(plan) else "guide"
+        mode_label = "Geiru Masked Hold" if protection is not None else (
+            "guide+redraw" if is_continue_mode(plan) else "guide"
+        )
         redraw_note = (
             f", redraw {float(getattr(plan, 'continuity_redraw', 0.10)):.2f}"
-            if is_continue_mode(plan)
+            if is_continue_mode(plan) and protection is None
             else ""
         )
-        keep_note = ", keep full" if getattr(plan, "continuity_keep_tail", True) else ""
+        keep_note = ", keep full" if protection is None and getattr(plan, "continuity_keep_tail", True) else ""
         reports.append(
             f"Segment continuity: ON — {mode_label} "
             f"{snap_context_frames(plan.continuity_overlap_frames)}f{redraw_note}{keep_note} "
@@ -782,6 +800,8 @@ def execute_director_plan_core(
         num_frames = minimax_align_frame_count(target_len)
         if clip_frames is not None:
             clip_frames, _ = prepare_segment_clip(clip_frames, num_frames)
+            if protection is not None:
+                clip_frames = match_clip_to_gen_length(clip_frames, num_frames)
 
         # ── Continuity gate ─────────────────────────────────────────────
         # OFF → official MiniMax H3 path only (no prev load / pin / patch).
@@ -831,7 +851,7 @@ def execute_director_plan_core(
                 if prev_av is not None:
                     completed_av_latents[prev_idx] = prev_av
             prev_first_pass_av = completed_first_pass_av.get(prev_idx)
-            if prev_first_pass_av is None and prev_seg is not None:
+            if prev_first_pass_av is None and prev_seg is not None and protection is None:
                 prev_first_pass_av = load_first_pass_av_latent(
                     node_id, prev_seg, plan, allow_stale=True
                 )
@@ -859,6 +879,8 @@ def execute_director_plan_core(
                 if prev_audio is not None:
                     completed_audios[prev_idx] = prev_audio
             if prev_av is None and prev_tail is None:
+                if protection is not None:
+                    raise ValueError(f"Geiru segment {seg.index + 1}: previous sampled AV and frames are unavailable.")
                 reports.append(
                     f"Segment {seg.index + 1}/{timeline_seg_total}: "
                     "上一段无有效缓存，已跳过段间引导"
@@ -947,6 +969,18 @@ def execute_director_plan_core(
         first_frame, last_frame, ref_images, ref_videos, ref_audios, ref_video_audios = _build_minimax_inputs(
             plan, seg, clip_frames=clip_frames, ctx_w=ctx_w, ctx_h=ctx_h, prev_tail=None,
         )
+        if protection is not None:
+            from ..lib.video_io import resolve_logical_frame_entry
+
+            source_frames = int(body_raw.shape[0])
+            if source_frames != target_len:
+                raise ValueError(f"Geiru segment {seg.index + 1}: source read {source_frames} frames, expected {target_len}.")
+            video_meta = (plan.raw or {}).get("video") or {}
+            entries = () if video_meta.get("frames") else (
+                resolve_logical_frame_entry(plan.raw, i) for i in range(seg.start_frame, seg.end_frame)
+            )
+            protection.reference_log(seg.index, seg.start_frame, seg.end_frame, source_frames,
+                                     int(clip_frames.shape[0]), len(ref_images or ()), entries)
 
         # i2v with an explicit new start image = fresh anchor (skip motion context).
         # fl2v keeps last_frame when continuity is on; first_frame yields to context head.
@@ -1001,6 +1035,7 @@ def execute_director_plan_core(
 
         trim_frames = 0
         after_shift = None
+        prefix_steps = 0
         if use_motion_context:
             # Pin audio from previous AV latent whenever available.
             # Do not gate on decode_audio — mute only skips final audio decode.
@@ -1011,6 +1046,7 @@ def execute_director_plan_core(
             prev_av = select_continuity_pin_latent(latent, prev_first_pass_av, prev_av)
             if is_continue_mode(plan):
                 from .h3_latent_continue import (
+                    PREFIX_STEPS_KEY,
                     apply_latent_continue,
                     install_continue_prefix_remask,
                 )
@@ -1027,8 +1063,12 @@ def execute_director_plan_core(
                     audio_vae=audio_vae,
                     audio_context_length=DEFAULT_AUDIO_CONTEXT_FRAMES,
                     seam_min_mask=getattr(plan, "continuity_redraw", 0.10),
+                    lock_video_prefix=protection is not None,
                 )
-                after_shift = install_continue_prefix_remask
+                if protection is None:
+                    after_shift = install_continue_prefix_remask
+                else:
+                    prefix_steps = latent[PREFIX_STEPS_KEY]
             else:
                 positive, trim_frames, prev_export_trim = apply_motion_context(
                     positive,
@@ -1050,6 +1090,8 @@ def execute_director_plan_core(
                 )
             # Phase-align can pin a few frames before the previous export end.
             # Drop that orphaned tail so concat does not replay it at the seam.
+            if protection is not None and prev_export_trim:
+                raise RuntimeError(f"Geiru segment {seg.index + 1}: the prefix would shorten its predecessor.")
             trimmed_prev_export = 0
             if prev_export_trim > 0:
                 fps = float(plan.frame_rate or 24)
@@ -1222,17 +1264,22 @@ def execute_director_plan_core(
                         prev_export_trim,
                         prev_idx + 1,
                     )
-            handoff_label = "guide+redraw" if is_continue_mode(plan) else "guide"
+            handoff_label = "Geiru Masked Hold" if protection is not None else (
+                "guide+redraw" if is_continue_mode(plan) else "guide"
+            )
             task_hint = f"{task_hint} + {handoff_label} {trim_frames}f"
-            pin_note = describe_pin_window(prev_av, trim_frames, end_frame=prev_end_frame)
+            pin_note = describe_pin_window(prev_av, trim_frames, end_frame=prev_end_frame) if protection is None else None
             if pin_note:
                 reports.append(f"Seg #{seg.index + 1}: {pin_note}")
+            handoff_source = "AV latent" if prev_av is not None else "pixels"
+            if protection is not None:
+                handoff_source = "masked video"
             remask_note = (
                 f"(redraw {float(getattr(plan, 'continuity_redraw', 0.10)):.2f}, no cond-pin) "
-                if is_continue_mode(plan)
+                if is_continue_mode(plan) and protection is None
                 else ""
             )
-            export_len = continuity_export_len(
+            export_len = target_len if protection is not None else continuity_export_len(
                 trim_frames=trim_frames,
                 sample_len=sample_len,
                 visible_frames=num_frames,
@@ -1242,7 +1289,7 @@ def execute_director_plan_core(
             reports.append(
                 f"Seg #{seg.index + 1}: continuity {handoff_label} — "
                 f"{trim_frames}f from seg #{seg.index} {remask_note}"
-                f"({'AV latent' if prev_av is not None else 'pixels'}"
+                f"({handoff_source}"
                 f"{', +audio' if pin_audio else ', video-only'}); "
                 f"sample={sample_len}f → export {export_len}f"
                 + (
@@ -1352,25 +1399,35 @@ def execute_director_plan_core(
                 f"carry={'on' if sl.get('native_low_carry', True) and use_motion_context else 'off'}"
             )
         else:
-            samples = sample_single_stage(
-                model=seg_model,
-                positive=positive,
-                negative=negative,
-                latent=latent,
-                seed=seed,
-                cfg=cfg,
-                steps=steps,
-                sampler_name=sampler,
-                scheduler=scheduler,
-                shift_video=shift_video,
-                shift_audio=shift_audio,
-                sigmas=first_pass_sigmas,
-                on_phase=_report_sample_phase,
-                on_step_preview=_report_step_preview if live_tae_preview else None,
-                preview_every=1,
-                after_shift=after_shift,
-                shift_cache=shift_cache,
+            guard_context = (
+                protection.segment(seg.index, prefix_steps, lambda source: load_segment_av_latent(
+                    node_id, all_segments[source], plan,
+                )) if protection is not None else nullcontext()
             )
+            with guard_context as guard:
+                samples = sample_single_stage(
+                    model=seg_model,
+                    positive=positive,
+                    negative=negative,
+                    latent=latent,
+                    seed=seed,
+                    cfg=cfg,
+                    steps=steps,
+                    sampler_name=sampler,
+                    scheduler=scheduler,
+                    shift_video=shift_video,
+                    shift_audio=shift_audio,
+                    sigmas=first_pass_sigmas,
+                    on_phase=_report_sample_phase,
+                    on_step_preview=_report_step_preview if live_tae_preview else None,
+                    preview_every=1,
+                    after_shift=after_shift,
+                    shift_cache=shift_cache,
+                    prepare_sample=guard.prepare if guard is not None else None,
+                )
+                if guard is not None:
+                    samples, note = guard.finish(samples)
+                    reports.append(f"Segment {seg.index + 1} Geiru: {note}")
 
         first_pass_samples = samples
         completed_first_pass_av[seg.index] = first_pass_samples
@@ -1426,7 +1483,8 @@ def execute_director_plan_core(
             target_len=target_len,
             keep_tail=bool(getattr(plan, "continuity_keep_tail", True)),
         )
-        if (will_refine or continuity_active or run_face_refine or selflift_enabled(plan)) and not skip_first_sample:
+        if (protection is None and not skip_first_sample
+                and (will_refine or continuity_active or run_face_refine or selflift_enabled(plan))):
             save_first_pass_cache(
                 node_id,
                 seg,
@@ -1554,7 +1612,7 @@ def execute_director_plan_core(
         )
         # Default: crop free region back to UI length. 「保完整」keeps sample-trim
         # (the 17k+5 remainder). Next pin uses trim+export.
-        export_len = continuity_export_len(
+        export_len = target_len if protection is not None else continuity_export_len(
             trim_frames=trim_frames,
             sample_len=sample_len,
             visible_frames=num_frames,
@@ -1574,6 +1632,8 @@ def execute_director_plan_core(
         )
 
         chunk = decoded
+        if protection is not None and int(chunk.shape[0]) != target_len:
+            raise RuntimeError(f"Geiru segment {seg.index + 1}: decoded output cannot cover its source timeline range.")
         if getattr(chunk, "device", None) is not None and chunk.device.type != "cpu":
             chunk = chunk.cpu()
         if chunk.dtype != torch.float32:
@@ -1704,6 +1764,8 @@ def execute_director_plan_core(
             # False ⇒ next pin must use context_end_frame = trim+export.
             "official_mc_length": False,
         }
+        if protection is not None:
+            protection.completed(seg.index, samples, handoff)
         completed_av_latents[seg.index] = samples
         completed_av_handoff[seg.index] = handoff
         if isinstance(audio_dict, dict) and audio_dict.get("waveform") is not None:
@@ -1796,6 +1858,13 @@ def execute_director_plan_core(
         return chunk, audio_dict, pre_chunk, pre_face_chunk
 
     for seg in all_segments:
+        usable_cache = True
+        if protection is not None:
+            selected = seg.index in run_indices
+            protection.enter(seg.index, is_continuity_active(plan, seg), selected=selected)
+            if not selected:
+                handoff = load_segment_handoff_meta(node_id, seg, plan)
+                usable_cache = protection.cached(seg.index, handoff)
         # AV latent and decoded refine-pass clips are a rolling continuity
         # working set, not final outputs. At the start of segment N, only N-1
         # can still be consumed; older entries have already been persisted.
@@ -1864,9 +1933,9 @@ def execute_director_plan_core(
 
         # Prefer exact cache; pipeline-stale disk render is ok. A different
         # source video is rejected so v2v/rv2v can passthrough the new clip.
-        cached = load_segment_cache(node_id, seg, plan)
+        cached = load_segment_cache(node_id, seg, plan) if usable_cache else None
         used_stale = False
-        if cached is None:
+        if cached is None and protection is None:
             cached = load_segment_cache(node_id, seg, plan, allow_stale=True)
             used_stale = cached is not None
         if cached is not None:
@@ -1876,7 +1945,7 @@ def execute_director_plan_core(
             #「选择运行」re-roll previews merge all-first-pass frames instead of
             # mixing fresh 一采 with cached 二采. Falls back to the final render
             # when no first-pass cache exists (e.g. refine was never connected).
-            pre_fill = load_first_pass_frames_stale(
+            pre_fill = None if protection is not None else load_first_pass_frames_stale(
                 node_id, seg, plan, match_len=int(cached.shape[0])
             )
             completed_pre_refine[seg.index] = (
@@ -1894,7 +1963,7 @@ def execute_director_plan_core(
             )
             if cached_av is not None:
                 completed_av_latents[seg.index] = cached_av
-            cached_first = load_first_pass_av_latent(
+            cached_first = None if protection is not None else load_first_pass_av_latent(
                 node_id, seg, plan, allow_stale=True
             )
             if cached_first is not None:

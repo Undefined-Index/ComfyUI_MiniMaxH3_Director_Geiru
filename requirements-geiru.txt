@@ -1,0 +1,5 @@
+# The Geiru integration shares ComfyUI's Python, torch, and safetensors.
+# Director's RV2V/shot-detection helpers need the packages below.
+opencv-python-headless>=4.8,<5
+imageio-ffmpeg>=0.4
+scenedetect==0.6.6

@@ -1,9 +1,22 @@
-# ComfyUI MiniMax H3 Director
+# ComfyUI MiniMax H3 Director Geiru
 
 Multi-segment AV timeline director for **official ComfyUI MiniMax-H3**.  
-Repository: [AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director)
+Geiru fork maintained by Undefined-Index. [Upstream Director by AIMixer](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director)
 
 **中文文档** → [README.md](README.md)
+
+## Geiru segment protection
+
+This fork integrates Geiru Toneido's Keystone, Keystone Attention, and Context Noise into single-pass 24 fps RV2V. The recursive clone includes the pinned official Geiru source. The optional Capstone uses Geiru's back-slot Late Lock.
+
+1. Import the [RV2V example](example_workflows/minimax_h3_director_rv2v_geiru.json), select H3 Ref2VA, CLIP, and both VAEs, then provide source video and reference images.
+2. Enable **Segment continuity**, select **Guide + redraw** with 22 context frames, and enable **From prev** for segments that should carry context.
+3. Connect **H3 Director Geiru Protection** to `geiru_protection`. The defaults are 0.8 Context Noise and 10 Keystone Attention. The Director's redraw strength applies to the original mode.
+4. Switch `enabled` off for the original A/B baseline. Keep the inputs and sampling settings fixed and use separate cache names.
+
+Geiru protection currently covers one sampling pass. Refine, upscaling, SelfLift, FaceRefine, Semantic Bridge, RelayVSR, and Hybrid Windows integration are pending. Production H3 quality, motion and camera adherence, and GPU resource usage need cloud validation.
+
+[Installation and updates](#installation) · [Architecture](docs/geiru/ARCHITECTURE.md) · [Cloud validation](docs/geiru/CLOUD_TEST.md)
 
 ![MiniMaxH3Director workflow screenshot](docs/screenshot.png)
 
@@ -35,7 +48,7 @@ Reference-audio slots can select an existing video or a local audio/video file. 
 ### Inputs / outputs
 
 **Inputs:** `model` → `video_vae` → `audio_vae` → `clip`  
-**Optional:** `i2v_groups` (Image to Video packs) / `r2v_groups` (Reference to Video packs) / `semantic_bridge` (`MiniMax H3 Director Semantic Bridge`) / `selflift` (`MiniMax H3 Director SelfLift`) / `refine` (`MiniMax H3 Director Refine`)
+**Optional:** `i2v_groups` (Image to Video packs) / `r2v_groups` (Reference to Video packs) / `semantic_bridge` (`MiniMax H3 Director Semantic Bridge`) / `selflift` (`MiniMax H3 Director SelfLift`) / `refine` (`MiniMax H3 Director Refine`) / `geiru_protection` (`H3 Director Geiru Protection`)
 
 **Outputs:** `images` → `audio` → `fps` → `frame_count` → `source_images` → `report` → `images_pre_refine`
 
@@ -81,23 +94,18 @@ Refine `nvidia_rtx_vsr` needs an NVIDIA GPU: `pip install nvidia-vfx --extra-ind
 
 ## Installation
 
-### Method 1: Manual (standard)
+Use the Python environment that starts ComfyUI. Adjust the installation path as needed.
 
 ```bash
-cd ComfyUI/custom_nodes
-git clone https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director.git
-
-pip install -r ComfyUI_MiniMaxH3_Director/requirements.txt
+cd /root/ComfyUI/custom_nodes
+git clone --recurse-submodules https://github.com/Undefined-Index/ComfyUI_MiniMaxH3_Director_Geiru.git
+cd ComfyUI_MiniMaxH3_Director_Geiru
+python -m pip install -r requirements-geiru.txt
 ```
 
-Restart ComfyUI.
+Restart ComfyUI and import the [Geiru RV2V example](example_workflows/minimax_h3_director_rv2v_geiru.json). If you already cloned the fork, run `git submodule update --init --recursive` inside the checkout. To update, run `git pull --ff-only`, repeat the submodule command, and restart ComfyUI.
 
-### Method 2: ComfyUI Manager
-
-1. Open **ComfyUI Manager**
-2. Choose **Install via Git URL**
-3. Enter `https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director.git` and install
-4. Restart ComfyUI
+When migrating, stop ComfyUI and move the old Director checkout and separate `ComfyUI_H3_Director_Geiru` extension out of `custom_nodes` or add a `.disabled` suffix. This avoids duplicate node registration.
 
 ## Models & workflow downloads
 
@@ -214,7 +222,8 @@ Mirror the two official conditioning nodes and feed **multi-group** batches into
 | | |
 |---|---|
 | **Maintainer** | [AIMixer](https://github.com/AIMixer) |
-| **Repository** | [github.com/AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director) |
+| **Geiru fork** | [Undefined-Index/ComfyUI_MiniMaxH3_Director_Geiru](https://github.com/Undefined-Index/ComfyUI_MiniMaxH3_Director_Geiru) |
+| **Upstream Director** | [AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director) |
 | **Sibling plugin** | [ComfyUI_Bernini_Director](https://github.com/AIMixer/ComfyUI_Bernini_Director) |
 | **Author QQ** | **3697688140** |
 | **Bilibili** | [space.bilibili.com/1997403556](https://space.bilibili.com/1997403556) |
@@ -224,6 +233,7 @@ Mirror the two official conditioning nodes and feed **multi-group** batches into
 
 ## Credits
 
+- Toneido segment protection algorithms and implementation. [Geiru Context Suite](https://github.com/roycho87/geiru_context_suite)
 - [Comfy-Org / ComfyUI](https://github.com/Comfy-Org/ComfyUI) — official MiniMax H3 support
 - [MiniMax-AI](https://github.com/MiniMax-AI) — MiniMax H3 model
 - [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) — weights & docs
@@ -235,4 +245,6 @@ Mirror the two official conditioning nodes and feed **multi-group** batches into
 
 ## License
 
-Apache-2.0
+Upstream Director code and example workflows use Apache-2.0. [License](LICENSE)
+
+The `geiru_protection` adapter is GPL-3.0-only. The submodule retains Geiru's original files and license. [Adapter license](geiru_protection/LICENSE) · [Geiru Context Suite](https://github.com/roycho87/geiru_context_suite)

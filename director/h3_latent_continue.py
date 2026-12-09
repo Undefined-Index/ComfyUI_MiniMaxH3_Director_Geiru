@@ -8,6 +8,8 @@ not be stacked with apply_motion_context.
 
 from __future__ import annotations
 
+# Modified for the optional H3 Director Geiru sampling extension.
+
 import logging
 import math
 from typing import Any
@@ -137,6 +139,7 @@ def apply_latent_continue(
     audio_vae=None,
     audio_context_length: int | None = None,
     seam_min_mask: float | None = None,
+    lock_video_prefix: bool = False,
 ) -> tuple[dict, int, int]:
     """Copy prev AV tail into ``latent`` samples + noise_mask. No conditioning edits.
 
@@ -163,6 +166,12 @@ def apply_latent_continue(
             if context_end_frame is not None:
                 available = min(available, max(0, int(context_end_frame)))
             video_src = "latent"
+            if lock_video_prefix and context_end_frame is not None and context_end_frame % 17 != 5:
+                if prev_tail is None or int(prev_tail.shape[0]) == 0:
+                    raise ValueError("Director masked prefix needs the previous decoded tail at an off-grid export end.")
+                # Encode the visible tail on its own grid, keeping the exact export boundary.
+                video_src = "pixels"
+                available = int(prev_tail.shape[0])
         elif prev_tail is not None and int(prev_tail.shape[0]) >= 1:
             log.warning(
                 "Director continue: context latent is %dx%d but this segment is "
@@ -225,7 +234,7 @@ def apply_latent_continue(
             )
         tail_video = enc
         span = covered
-        pin_end_px = available
+        pin_end_px = context_end_frame if lock_video_prefix and context_end_frame is not None else available
         prev_export_trim = 0
 
     t_tail = min(int(tail_video.shape[2]), int(video.shape[2]) - 1)
@@ -242,6 +251,8 @@ def apply_latent_continue(
         a_frames = int(audio_context_length) if audio_context_length else DEFAULT_AUDIO_CONTEXT_FRAMES
         if a_frames <= 0:
             a_frames = int(span)
+        if lock_video_prefix:
+            a_frames = min(a_frames, int(span))
         audio_end_limit = pin_end_px if pin_end_px is not None else context_end_frame
         if pin_audio_latent is not None:
             audio_tail, audio_pin_t, _overhang = _audio_tail_from_latent(
@@ -265,7 +276,7 @@ def apply_latent_continue(
     template = latent.get("samples")
     out["samples"] = _nested(patched_video, patched_audio, template)
     seam = clamp_seam_min_mask(SEAM_MIN_MASK if seam_min_mask is None else seam_min_mask)
-    weights = prefix_token_weights(t_tail, seam_min=seam)
+    weights = (0.0,) * t_tail if lock_video_prefix else prefix_token_weights(t_tail, seam_min=seam)
     video_mask = _spatial_video_mask(
         int(patched_video.shape[2]),
         t_tail,

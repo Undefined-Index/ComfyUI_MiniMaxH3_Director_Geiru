@@ -1,8 +1,21 @@
-# ComfyUI MiniMax H3 Director
+# ComfyUI MiniMax H3 Director Geiru
 
-基于 **ComfyUI 官方 MiniMax-H3** 的多段音视频导演台插件。仓库地址：[AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director)
+基于 **ComfyUI 官方 MiniMax-H3** 的多段音视频导演台插件。Geiru fork 由 Undefined-Index 维护。原版见 [AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director)。
 
 **English** → [README_EN.md](README_EN.md)
+
+## Geiru 段间保护
+
+本 fork 在 24 fps RV2V 单采样中使用 Geiru Toneido 的 Keystone、Keystone Attention 和 Context Noise。递归克隆会同时取到固定版本的官方 Geiru 源码。可选 Capstone 使用 Geiru 的后置 Late Lock。
+
+1. 导入 [RV2V 示例](example_workflows/minimax_h3_director_rv2v_geiru.json)。选择 H3 Ref2VA、CLIP 与双 VAE，上传源视频和参考图。
+2. 打开「段间引导」，选择「引导+重绘」和 22 帧上下文。需要衔接的段开启「引用上段」。
+3. 把 **H3 Director Geiru Protection** 接入 `geiru_protection`。默认 Context Noise 为 0.8，Keystone Attention 为 10。导演台「重绘幅度」只在原版「引导+重绘」下生效。
+4. 关闭 Geiru 节点的 `enabled` 即可跑原版 A/B 基线。两次保持相同输入和采样设置，使用不同缓存名。
+
+保护目前覆盖一采。二采、放大、SelfLift、FaceRefine、Semantic Bridge、RelayVSR 和 Hybrid Windows 留待适配。真实画质、动作与运镜遵循和分钟级资源占用仍待 GPU 验证。
+
+[安装与更新](#安装) · [实现架构](docs/geiru/ARCHITECTURE.md) · [云端验证](docs/geiru/CLOUD_TEST.md)
 
 ![MiniMaxH3Director 工作流截图](docs/screenshot.png)
 
@@ -34,7 +47,7 @@
 ### 输入 / 输出
 
 **输入：** `model` → `video_vae` → `audio_vae` → `clip`  
-**可选：** `i2v_groups`（Image to Video 多组）/ `r2v_groups`（Reference to Video 多组）/ `semantic_bridge`（`MiniMax H3 Director Semantic Bridge`）/ `selflift`（`MiniMax H3 Director SelfLift`）/ `refine`（`MiniMax H3 Director Refine`）
+**可选：** `i2v_groups`（Image to Video 多组）/ `r2v_groups`（Reference to Video 多组）/ `semantic_bridge`（`MiniMax H3 Director Semantic Bridge`）/ `selflift`（`MiniMax H3 Director SelfLift`）/ `refine`（`MiniMax H3 Director Refine`）/ `geiru_protection`（`H3 Director Geiru Protection`）
 
 > **缓存文件夹名（`cache_name`，面板「性能」组最下方）**：分段缓存的目录名。
 > 填了就落到 `output/minimax_seg_cache/<名字>_<节点id>/`，**留空则只有节点 id**（旧行为不变）。
@@ -85,23 +98,18 @@ Refine 的 `nvidia_rtx_vsr` 另需 NVIDIA GPU，可 `pip install nvidia-vfx --ex
 
 ## 安装
 
-### 方法一：手动安装（标准方式）
+在云端启动 ComfyUI 的 Python 环境中运行以下命令。按实际安装目录调整路径。
 
 ```bash
-cd ComfyUI/custom_nodes
-git clone https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director.git
-
-pip install -r ComfyUI_MiniMaxH3_Director/requirements.txt
+cd /root/ComfyUI/custom_nodes
+git clone --recurse-submodules https://github.com/Undefined-Index/ComfyUI_MiniMaxH3_Director_Geiru.git
+cd ComfyUI_MiniMaxH3_Director_Geiru
+python -m pip install -r requirements-geiru.txt
 ```
 
-重启 ComfyUI。
+重启 ComfyUI 后导入 [Geiru RV2V 示例](example_workflows/minimax_h3_director_rv2v_geiru.json)。已有本 fork 时，在仓库目录执行 `git submodule update --init --recursive` 取得依赖。更新时先执行 `git pull --ff-only`，然后再次更新子模块并重启 ComfyUI。
 
-### 方法二：ComfyUI Manager
-
-1. 打开 **ComfyUI Manager**
-2. 选择 **Install via Git URL**
-3. 填入 `https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director.git` 并安装
-4. 重启 ComfyUI
+从旧版安装迁移时，停服后把旧 Director 目录和旧的独立 `ComfyUI_H3_Director_Geiru` 扩展移出 `custom_nodes`，或在目录名末尾添加 `.disabled`，避免重复注册节点。
 
 ## 模型与工作流下载
 
@@ -218,7 +226,8 @@ pip install -r ComfyUI_MiniMaxH3_Director/requirements.txt
 | | |
 |---|---|
 | **维护者** | [AI搅拌手 / AIMixer](https://github.com/AIMixer) |
-| **本仓库** | [github.com/AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director) |
+| **Geiru fork** | [Undefined-Index/ComfyUI_MiniMaxH3_Director_Geiru](https://github.com/Undefined-Index/ComfyUI_MiniMaxH3_Director_Geiru) |
+| **上游 Director** | [AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director) |
 | **姊妹插件** | [ComfyUI_Bernini_Director](https://github.com/AIMixer/ComfyUI_Bernini_Director) |
 | **作者 QQ** | **3697688140** |
 | **B 站** | [space.bilibili.com/1997403556](https://space.bilibili.com/1997403556) |
@@ -228,6 +237,7 @@ pip install -r ComfyUI_MiniMaxH3_Director/requirements.txt
 
 ## 致谢
 
+- Toneido 段间保护算法与原始实现。 [Geiru Context Suite](https://github.com/roycho87/geiru_context_suite)
 - [Comfy-Org / ComfyUI](https://github.com/Comfy-Org/ComfyUI) — 官方 MiniMax H3 支持
 - [MiniMax-AI](https://github.com/MiniMax-AI) — MiniMax H3 模型
 - [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3) — 权重与文档
@@ -239,4 +249,6 @@ pip install -r ComfyUI_MiniMaxH3_Director/requirements.txt
 
 ## 许可证
 
-Apache-2.0
+Director 上游代码与示例工作流沿用 Apache-2.0。 [许可证](LICENSE)
+
+`geiru_protection` 适配层按 GPL-3.0-only 提供。子模块保留官方 Geiru 的文件和许可证。 [适配层许可证](geiru_protection/LICENSE) · [Geiru Context Suite](https://github.com/roycho87/geiru_context_suite)

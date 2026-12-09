@@ -12,6 +12,8 @@ blocks, full disks) must never abort the main generation run.
 
 from __future__ import annotations
 
+# Modified for the optional H3 Director Geiru sampling extension.
+
 import json
 import logging
 import os
@@ -32,6 +34,7 @@ from .plan import DirectorPlan, SegmentPlan, resolve_ref_image_size
 log = logging.getLogger("ComfyUI-MiniMaxH3-Director.director.cache")
 
 SOURCE_VIDEO_FP_KEY = "source_video"
+SAMPLE_EXTENSION_FP_KEY = "sampling_extension"
 
 # External-group (graph-wired i2v_groups / r2v_groups) identity. Stamped by
 # build_plan_from_external_groups from the frontend wiring witness's per-group
@@ -129,6 +132,9 @@ def _reject_source_stale(
     seg_index: int,
     quiet: bool = False,
 ) -> bool:
+    if SAMPLE_EXTENSION_FP_KEY in expected or (isinstance(stored, dict) and SAMPLE_EXTENSION_FP_KEY in stored):
+        # A sampling extension requires an exact match, including its source revisions.
+        return stored != expected
     if not source_identity_changed(stored, expected):
         return False
     if not quiet:
@@ -318,6 +324,12 @@ def _segment_identity_fingerprint(seg: SegmentPlan, plan: DirectorPlan) -> dict[
             else CONTINUITY_PIPELINE_ID
         ),
     }
+    extension = getattr(plan, "sampling_extension", None)
+    if extension is not None:
+        from .audio_export import resolve_segment_audio_mode
+
+        payload[SAMPLE_EXTENSION_FP_KEY] = extension.cache_identity(seg.index)
+        payload["sample_audio_mode"] = resolve_segment_audio_mode(plan, seg)
     # Only when the switch is on. Adding a false flag would miss every old cache.
     if bool(getattr(seg, "remake_enabled", False)):
         from .viggle_remake import remake_cache_identity
@@ -376,7 +388,11 @@ def first_pass_cache_fingerprint(seg: SegmentPlan, plan: DirectorPlan) -> dict[s
 
 def segment_cache_fingerprint(seg: SegmentPlan, plan: DirectorPlan) -> dict[str, Any]:
     """Stable identity for a segment — cache invalidates when edit params change."""
-    fp = _segment_identity_fingerprint(seg, plan)
+    fp = (
+        first_pass_cache_fingerprint(seg, plan)
+        if getattr(plan, "sampling_extension", None) is not None
+        else _segment_identity_fingerprint(seg, plan)
+    )
     from .refine_pack import refine_fingerprint
 
     fp.update(refine_fingerprint(plan))
@@ -567,7 +583,7 @@ def save_segment_cache(
     audio: dict[str, Any] | None = None,
     replace_audio: bool = True,
 ) -> None:
-    """Persist a segment tensor (+ optional AV latent / export audio). Never raises.
+    """Persist a segment tensor (+ optional AV latent / export audio).
 
     ``replace_audio``:
       - True (default): write ``audio`` when present, otherwise delete stale audio.pt
@@ -575,10 +591,13 @@ def save_segment_cache(
       - False: write ``audio`` when present, otherwise **keep** existing audio.pt
         (phase-align trim re-save must not wipe a prior audio cache).
     """
+    protected = getattr(plan, "sampling_extension", None) is not None
     if not node_id:
         return
     root = _cache_root(node_id)
     if root is None:
+        if protected:
+            raise OSError("Cannot write the protected Director segment cache.")
         return
     fp = segment_cache_fingerprint(seg, plan)
     idx = seg.index
@@ -587,13 +606,14 @@ def save_segment_cache(
     handoff_path = root / f"seg_{idx:04d}.handoff.json"
     audio_path = root / f"seg_{idx:04d}.audio.pt"
     try:
+        text = json.dumps(fp, ensure_ascii=False, sort_keys=True)
+        if protected:
+            pending = json.dumps({SAMPLE_EXTENSION_FP_KEY: fp[SAMPLE_EXTENSION_FP_KEY], "incomplete": True})
+            _write_via_temp(meta_path, lambda p: p.write_text(pending, encoding="utf-8"))
         payload = _frames_to_disk(tensor)
         _store_segment_frames(root, idx, payload, first_pass=False, plan=plan)
-        text = json.dumps(fp, ensure_ascii=False, sort_keys=True)
-        _write_via_temp(
-            meta_path,
-            lambda p: p.write_text(text, encoding="utf-8"),
-        )
+        if not protected:
+            _write_via_temp(meta_path, lambda p: p.write_text(text, encoding="utf-8"))
         if av_latent is not None and isinstance(av_latent, dict) and "samples" in av_latent:
             cpu_latent = _av_latent_to_cpu(av_latent)
             _write_via_temp(latent_path, lambda p: torch.save(cpu_latent, p))
@@ -610,7 +630,13 @@ def save_segment_cache(
             _write_via_temp(audio_path, lambda p: torch.save(audio_cpu, p))
         elif replace_audio:
             # Fresh sample with no waveform — drop stale audio from an older run.
-            _safe_unlink(audio_path)
+            if protected:
+                audio_path.unlink(missing_ok=True)
+            else:
+                _safe_unlink(audio_path)
+        if protected:
+            _write_via_temp(meta_path, lambda p: p.write_text(text, encoding="utf-8"))
+            log.info("Segment %d protected cache committed revision=%s", idx + 1, (handoff or {}).get("sampling_revision"))
         log.debug(
             "Cached segment %d for node %s (%d frames%s%s)",
             idx + 1,
@@ -622,6 +648,8 @@ def save_segment_cache(
             ),
         )
     except Exception as exc:
+        if protected:
+            raise RuntimeError(f"Segment {idx + 1}: protected cache write failed.") from exc
         # Xiangong / similar: RO mount or same-name write → skip cache, keep run alive.
         log.warning(
             "Segment %d cache write skipped (%s). Generation continues without disk cache.",
@@ -943,7 +971,7 @@ def load_segment_cache(
                     idx + 1,
                     diff[:8],
                 )
-        elif not allow_stale:
+        elif not allow_stale or SAMPLE_EXTENSION_FP_KEY in expected:
             log.info(
                 "Segment %d cache missing meta; re-run this segment to refresh.",
                 idx + 1,

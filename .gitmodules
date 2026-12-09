@@ -1,0 +1,3 @@
+[submodule "geiru-context-suite"]
+	path = geiru_protection/geiru_context_suite
+	url = https://github.com/roycho87/geiru_context_suite.git

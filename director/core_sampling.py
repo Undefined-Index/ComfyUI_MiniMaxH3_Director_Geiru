@@ -7,6 +7,8 @@ KSamplerSelect → RandomNoise → SamplerCustomAdvanced.
 
 from __future__ import annotations
 
+# Modified for the optional H3 Director Geiru sampling extension.
+
 import logging
 from typing import Any, Callable
 
@@ -134,6 +136,7 @@ def sample_single_stage(
     on_step_state: StepStateCallback | None = None,
     zero_noise: bool = False,
     noise_override=None,
+    prepare_sample=None,
 ):
     import torch
     from comfy_extras.nodes_custom_sampler import (
@@ -175,6 +178,8 @@ def sample_single_stage(
         remasked = after_shift(model_use, latent, sigma_t)
         if remasked is not None:
             model_use = remasked
+    if prepare_sample is not None:
+        model_use, latent = prepare_sample(model_use, latent, sigma_t)
 
     sampler_obj = _unpack_node_output(KSamplerSelect.execute(str(sampler_name)))[0]
     if noise_override is not None:

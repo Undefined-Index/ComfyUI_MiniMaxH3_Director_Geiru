@@ -8,6 +8,8 @@ import logging
 from pathlib import Path
 from uuid import uuid4
 
+from ..director.h3_latent_upscale import LATENT_UPSCALE_FOLDER
+from ..director.selflift.pack import selflift_enabled
 from .keystone_cache import Keystone
 from .protection import SegmentProtection
 
@@ -27,7 +29,7 @@ def _file_stamp(path):
         return (str(path), "missing")
 
 
-def _input_graph(prompt, node_id):
+def _input_graph(prompt, node_id, *, selflift=False):
     import folder_paths
 
     loader_fields = {"unet_name": "diffusion_models", "ckpt_name": "checkpoints", "vae_name": "vae",
@@ -35,7 +37,10 @@ def _input_graph(prompt, node_id):
                      "clip_name3": "text_encoders", "clip_name4": "text_encoders", "lora_name": "loras"}
     nodes = {}
     root = prompt.get(str(node_id), {}).get("inputs", {})
-    inputs = {key: root[key] for key in ("model", "video_vae", "audio_vae", "clip") if key in root}
+    input_names = ("model", "video_vae", "audio_vae", "clip")
+    if selflift:
+        input_names += ("selflift",)
+    inputs = {key: root[key] for key in input_names if key in root}
     pending = list(inputs.values())
     while pending:
         value = pending.pop()
@@ -61,7 +66,12 @@ def _scope(config, plan, prompt, node_id):
         if getattr(ref, "image_file", None)
     }
     ref_files = {name: _file_stamp(folder_paths.get_annotated_filepath(name)) for name in refs}
-    key = (CACHE_VERSION, asdict(config), _input_graph(prompt or {}, node_id), mapping, ref_files)
+    selflift = selflift_enabled(plan)
+    key = (CACHE_VERSION, asdict(config), _input_graph(prompt or {}, node_id, selflift=selflift), mapping, ref_files)
+    if selflift:
+        model_name = plan.selflift.get("h3_latent_model")
+        weight = folder_paths.get_full_path(LATENT_UPSCALE_FOLDER, model_name) if model_name else None
+        key += (_file_stamp(weight),)
     digest = hashlib.sha256()
     for part in json.JSONEncoder(sort_keys=True, ensure_ascii=False).iterencode(key):
         digest.update(part.encode())
@@ -90,9 +100,9 @@ class ProtectionConfig:
         if (float(plan.frame_rate) != 24.0 or float((plan.raw or {}).get("frameRate") or 24) != 24.0
                 or any(seg.task_key != "rv2v" for seg in plan.segments)):
             raise ValueError("Geiru protection v1 supports 24 fps RV2V timelines.")
-        for field in ("refine", "selflift", "face_refine", "vsr", "semantic_bridge"):
+        for field in ("refine", "face_refine", "vsr", "semantic_bridge"):
             if getattr(plan, field, None):
-                raise ValueError(f"Geiru protection v1 supports one sampling stage. Disconnect Director {field}.")
+                raise ValueError(f"Geiru protection does not support this combination. Disconnect Director {field}.")
         if not (self.keystone or self.capstone or self.context_noise > 0):
             raise ValueError("Enable Keystone, Capstone or Context Noise, or switch protection off for the original path.")
         if self.keystone_attention != 1 and not (self.keystone or self.capstone):
@@ -156,7 +166,8 @@ class ProtectionRun:
     def _capture(self, samples):
         return Keystone.from_latent(samples, self.suite[3]._capstone_index if self.config.capstone else None)
 
-    def segment(self, index, prefix_steps, load_source):
+    def segment(self, index, prefix_steps, load_source, *, stage="first_pass",
+                step_offset=0, total_steps=None, anchor_resize=None):
         anchor = None
         if self.needs_anchor(index, prefix_steps > 0):
             if self.keystone is None:
@@ -166,7 +177,10 @@ class ProtectionRun:
                 self.keystone = self._capture(samples)
                 log.info("Segment %d Keystone cache=disk shape=%s", self.source + 1, tuple(self.keystone.front.shape))
             anchor = self.keystone
-        return SegmentProtection(self.config, self.suite[:3], index + 1, prefix_steps, anchor)
+        return SegmentProtection(
+            self.config, self.suite[:3], index + 1, prefix_steps, anchor,
+            stage=stage, step_offset=step_offset, total_steps=total_steps, anchor_resize=anchor_resize,
+        )
 
     @staticmethod
     def reference_log(index, start, end, actual, submitted, image_count, entries):

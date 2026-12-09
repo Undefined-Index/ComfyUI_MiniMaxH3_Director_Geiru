@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+from functools import lru_cache
 import logging
 
 import torch
@@ -7,6 +8,9 @@ from comfy import model_management
 from comfy.nested_tensor import NestedTensor
 from comfy.patcher_extension import WrappersMP
 
+from ..director.h3_latent_continue import CONTINUE_SEAM_KEY, PREFIX_LATENT_SOURCE_KEY, PREFIX_STEPS_KEY
+from ..director.selflift.cond import interpolate_video_5d
+from ..director.spatial_tiled_sampling import SPATIAL_TILE_KEY, _crop_spatial_5d, _pad_even_hw
 from .keystone_cache import av_streams
 
 log = logging.getLogger("H3DirectorGeiru")
@@ -15,12 +19,17 @@ VERIFY_KEY = "h3_director_geiru_verify"
 
 
 class SegmentProtection:
-    def __init__(self, config, suite, shot, prefix_steps, anchor):
+    def __init__(self, config, suite, shot, prefix_steps, anchor, *, stage="first_pass",
+                 step_offset=0, total_steps=None, anchor_resize=None):
         self.config = config
         self.keyframe, self.noise, self.attention = suite
         self.shot = shot
         self.prefix_steps = prefix_steps
         self.anchor = anchor
+        self.stage = stage
+        self.step_offset = step_offset
+        self.total_steps = total_steps
+        self.anchor_resize = anchor_resize
         self.model = None
         self.shapes = None
         self.originals = {}
@@ -48,8 +57,8 @@ class SegmentProtection:
     def prepare(self, model, latent, sigmas):
         video, audio = av_streams(latent)
         self.shapes = (video.shape, audio.shape)
-        log.info("Segment %d stage=first_pass AV=%s prefix=%d Keystone source=%s",
-                 self.shot, [tuple(s) for s in self.shapes], self.prefix_steps,
+        log.info("Segment %d stage=%s AV=%s prefix=%d Keystone source=%s",
+                 self.shot, self.stage, [tuple(s) for s in self.shapes], self.prefix_steps,
                  self.config.keystone_source if self.anchor is not None else "inactive")
         if not self.prefix_steps:
             return model, latent
@@ -68,8 +77,8 @@ class SegmentProtection:
             raise ValueError("Geiru expects a fully locked Director video prefix and a free video body.")
         data = dict(latent, noise_mask=NestedTensor((video_mask, audio_mask)),
                     geiru_protection=True, geiru_held_latents=list(range(self.prefix_steps)))
-        data.pop("_director_continue_prefix_steps", None)
-        data.pop("_director_continue_seam_min", None)
+        for key in (PREFIX_STEPS_KEY, CONTINUE_SEAM_KEY, PREFIX_LATENT_SOURCE_KEY):
+            data.pop(key, None)
         config = self.config
         m = model
         if config.context_noise > 0:
@@ -82,10 +91,8 @@ class SegmentProtection:
             log.info("Segment %d Context Noise prepared ramp=%s", self.shot, ramp)
 
         if self.anchor is not None:
-            front = self.anchor.front
-            if front.shape[:2] != video.shape[:2] or front.shape[3:] != video.shape[3:]:
-                raise ValueError(f"Geiru segment {self.shot}: source and target must use the same latent canvas.")
             if config.keystone:
+                front = self._anchor_slot(self.anchor.front, video)
                 data, m = self.keyframe.H3ClownKeyframe().graft(
                     data, keyframe={"samples": front}, shot_number=self.shot,
                     model=m, source_clip=config.keystone_source, placement="keystone front",
@@ -93,24 +100,31 @@ class SegmentProtection:
                 if data.get("clown_keyframe_slots") != [0]:
                     raise RuntimeError(f"Geiru segment {self.shot}: Keystone returned without placing slot 0.")
             if config.capstone:
-                if not 0 <= config.late_lock < len(sigmas) - 1:
-                    raise ValueError(f"Geiru segment {self.shot}: Late Lock must be earlier than the final sample step.")
-                if video.shape[2] <= 5:
-                    raise ValueError("Geiru Capstone requires a target with more than one 17-frame block.")
-                if m is not model:
-                    m.remove_wrappers_with_key(WrappersMP.OUTER_SAMPLE, RESTORE_KEY)
-                data["clown_keyframe_back"] = self.anchor.back
-                m, data = self.keyframe.H3ClownLateLock().patch(m, data, config.late_lock)
-                self.capstone_expected = True
-                log.info("Segment %d Capstone prepared source_slot=%d late_lock=%d",
-                         self.shot, self.anchor.back_index, config.late_lock)
+                stage_steps = len(sigmas) - 1
+                if not 0 <= config.late_lock < (self.total_steps or stage_steps):
+                    raise ValueError(f"Geiru segment {self.shot}: Late Lock must leave a step on the full schedule.")
+                if config.late_lock < self.step_offset + stage_steps:
+                    if video.shape[2] <= 5:
+                        raise ValueError("Geiru Capstone requires a target with more than one 17-frame block.")
+                    if m is not model:
+                        m.remove_wrappers_with_key(WrappersMP.OUTER_SAMPLE, RESTORE_KEY)
+                    back = self._anchor_slot(self.anchor.back, video)
+                    data["clown_keyframe_back"] = back
+                    local_lock = max(0, config.late_lock - self.step_offset)
+                    m, data = self.keyframe.H3ClownLateLock().patch(m, data, local_lock)
+                    if self.stage == "selflift_high":
+                        self._attach_tiled_capstone(m, back, local_lock)
+                    self.capstone_expected = True
+                    log.info("Segment %d stage=%s Capstone prepared source_slot=%d late_lock=%d stage_lock=%d",
+                             self.shot, self.stage, self.anchor.back_index, config.late_lock, local_lock)
         if m is model:
             m = self.keyframe._add_restore(m, data, self.noise.WHO)
         self.originals = data.get("clown_keyframe_originals", {})
         if self.originals and not m.get_wrappers(WrappersMP.OUTER_SAMPLE, RESTORE_KEY):
             raise RuntimeError(f"Geiru segment {self.shot}: the restore wrapper was not registered.")
 
-        if self.anchor is not None and abs(config.keystone_attention - 1.0) >= 1e-6:
+        has_attention_anchor = self.anchor is not None and (config.keystone or self.capstone_expected)
+        if has_attention_anchor and abs(config.keystone_attention - 1.0) >= 1e-6:
             chosen = self.attention.parse_blocks(self.attention.LIGHTING_BLOCKS)
             diffusion = m.get_model_object("diffusion_model")
             if len(getattr(diffusion, "blocks", ())) <= max(chosen):
@@ -138,6 +152,28 @@ class SegmentProtection:
             self.model = m
         return m, data
 
+    def _anchor_slot(self, slot, video):
+        if self.anchor_resize is not None:
+            slot = interpolate_video_5d(slot, *video.shape[-2:], self.anchor_resize)
+        if slot.shape[:2] != video.shape[:2] or slot.shape[-2:] != video.shape[-2:]:
+            raise ValueError(f"Geiru segment {self.shot}: source and target must use the same latent canvas.")
+        return slot
+
+    def _attach_tiled_capstone(self, model, back, local_lock):
+        full_tack = model.model_options["model_function_wrapper"]
+
+        @lru_cache(maxsize=8)
+        def tile_tack(axis, start, end):
+            tile, _, _ = _pad_even_hw(_crop_spatial_5d(back, axis, start, end))
+            return self.keyframe._tack_wrapper(tile, local_lock, full_tack._prev, "Geiru Late Lock")
+
+        def tack(apply_model, args):
+            geometry = args["c"].get("transformer_options", {}).get(SPATIAL_TILE_KEY)
+            wrapper = tile_tack(*geometry) if geometry is not None else full_tack
+            return wrapper(apply_model, args)
+
+        model.set_model_unet_function_wrapper(tack)
+
     def _observe(self, executor, x, timestep, context, transformer_options, *args, **kwargs):
         if self.noise_expected and not self.noise_seen:
             mask = kwargs.get("denoise_mask")
@@ -145,22 +181,22 @@ class SegmentProtection:
                                    for slot, weight in self.noise_expected.items()):
                 raise RuntimeError(f"Geiru segment {self.shot}: Context Noise did not reach the H3 DiT mask.")
             self.noise_seen = True
-            log.info("Segment %d Context Noise observed in H3 DiT mask", self.shot)
+            log.info("Segment %d stage=%s Context Noise observed in H3 DiT mask", self.shot, self.stage)
         if self.capstone_expected and not self.capstone_seen and x[0].shape[2] == self.shapes[0][2] + 1:
             self.capstone_seen = True
-            log.info("Segment %d Capstone observed in H3 forward", self.shot)
+            log.info("Segment %d stage=%s Capstone observed in H3 forward", self.shot, self.stage)
         out = executor(x, timestep, context, transformer_options, *args, **kwargs)
         if self.attention_expected and not self.attention_seen:
             state = transformer_options.get(self.attention.KEY) or {}
             if any(value is not None for value in state.get("cache", {}).values()):
                 self.attention_seen = True
-                log.info("Segment %d Keystone Attention resolved H3 target-video token ranges", self.shot)
+                log.info("Segment %d stage=%s Keystone Attention resolved H3 target-video token ranges", self.shot, self.stage)
         return out
 
     def finish(self, sampled):
         video, audio = av_streams(sampled)
         if (video.shape, audio.shape) != self.shapes:
-            raise RuntimeError(f"Geiru segment {self.shot}: sampled AV shape differs from the first-pass input.")
+            raise RuntimeError(f"Geiru segment {self.shot}: sampled AV shape differs from the {self.stage} input.")
         for name, required, seen in (
             ("Context Noise", self.noise_expected, self.noise_seen),
             ("Keystone Attention", self.attention_expected, self.attention_seen),
@@ -175,6 +211,6 @@ class SegmentProtection:
                                           ("Context Noise", self.noise_seen), ("Keystone Attention", self.attention_seen),
                                           ("Capstone", self.capstone_seen)) if used]
         note = ", ".join(active) or ("masked prefix" if self.prefix_steps else "no previous context")
-        log.info("Segment %d stage=first_pass complete protection=%s restored_slots=%s", self.shot, note,
-                 sorted(self.originals))
+        log.info("Segment %d stage=%s complete protection=%s restored_slots=%s",
+                 self.shot, self.stage, note, sorted(self.originals))
         return {"samples": sampled["samples"]}, note

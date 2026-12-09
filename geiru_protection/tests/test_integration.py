@@ -53,6 +53,9 @@ plans = importlib.import_module(f"{director_package}.director.plan")
 video_io = importlib.import_module(f"{director_package}.lib.video_io")
 audio_export = importlib.import_module(f"{director_package}.director.audio_export")
 continue_code = importlib.import_module(f"{director_package}.director.h3_latent_continue")
+selflift = importlib.import_module(f"{director_package}.director.selflift.sample")
+spatial_tiles = importlib.import_module(f"{director_package}.director.spatial_tiled_sampling")
+SELFLIFT = registry.NODE_CLASS_MAPPINGS["MiniMaxH3DirectorSelfLift"]
 adapter = importlib.import_module(GEIRU_NODE.__module__.rsplit(".", 1)[0] + ".adapter")
 
 
@@ -69,6 +72,11 @@ class MockVideoVAE:
                                 continue_code.pixel_frames_for_latent_t(i) for i in range(time)])
         values = video[0, 0, :, 0, 0].sigmoid().repeat_interleave(lengths)
         return values[:, None, None, None].expand(-1, h * 16, w * 16, 3).clone()
+
+
+class TestLatentUpscaler(torch.nn.Module):
+    def forward(self, video, *, scale, target_size):
+        return torch.nn.functional.interpolate(video, size=target_size, mode="trilinear", align_corners=False)
 
 
 class MockAudioVAE:
@@ -214,6 +222,120 @@ class Integration(unittest.TestCase):
         self.assertEqual(sizes, [0, 1, 1])
         self.assertTrue(any("source_slot=5 late_lock=1" in line for line in logs.output))
         self.assertTrue(any("Capstone observed" in line for line in logs.output))
+
+    def test_selflift_keystone_on_both_canvases_and_clean_prefix_at_lift(self):
+        plan = make_plan([23, 22, 3], width=128, height=64)
+        plan.selflift, = SELFLIFT().pack(latent_upscale_model=TestLatentUpscaler())
+        prepare = adapter.SegmentProtection.prepare
+        lift = selflift.lift_video_tensor
+        clean_low_prefixes = []
+        anchor_sizes = {}
+
+        def inspect_prepare(guard, model, latent, sigmas):
+            patched, data = prepare(guard, model, latent, sigmas)
+            if guard.shot == 2:
+                source, audio = latent["samples"].unbind()
+                grafted, protected_audio = data["samples"].unbind()
+                self.assertTrue(torch.equal(protected_audio, audio))
+                audio_mask = latent["noise_mask"].unbind()[1].expand_as(audio)
+                self.assertTrue(torch.equal(data["noise_mask"].unbind()[1].expand_as(audio), audio_mask))
+                expected = selflift.interpolate_video_5d(guard.anchor.front, *source.shape[-2:], "bilinear")
+                self.assertTrue(torch.equal(grafted[:, :, :1], expected))
+                anchor_sizes[guard.stage] = tuple(grafted.shape[-2:])
+                if guard.stage == "selflift_low":
+                    clean_low_prefixes.append(source[:, :, :guard.prefix_steps].clone())
+            return patched, data
+
+        def inspect_lift(video, **kwargs):
+            if clean_low_prefixes:
+                expected = clean_low_prefixes.pop()
+                self.assertTrue(torch.equal(video[:, :, :expected.shape[2]], expected))
+            return lift(video, **kwargs)
+
+        with patch.object(adapter.SegmentProtection, "prepare", inspect_prepare), \
+                patch.object(selflift, "lift_video_tensor", side_effect=inspect_lift), \
+                self.assertLogs(level="INFO") as logs:
+            out = self.run_plan(plan, config(), steps=4)
+        self.assertEqual(out[4], [23, 22, 3])
+        self.assertEqual(len(out[0]), 48)
+        self.assertEqual(anchor_sizes, {"selflift_low": (2, 4), "selflift_high": (4, 8)})
+        self.assertFalse(clean_low_prefixes)
+        self.assertEqual(self.clip.refs, [
+            [("image", 234), ("image", 246), ("video", color)] for color in (2, 25, 47)
+        ])
+        self.assertTrue(any("using the resized, re-encoded export tail" in line for line in logs.output))
+        for stage in ("selflift_low", "selflift_high"):
+            for message in ("Context Noise observed", "Keystone Attention resolved", "restored_slots=[0, 1, 2, 3, 4, 5]"):
+                self.assertTrue(any(f"Segment 2 stage={stage}" in line and message in line for line in logs.output))
+        self.assertFalse(any("3D lift failed" in line for line in logs.output))
+
+    def test_selflift_capstone_uses_full_schedule_with_highres_tiles(self):
+        plan = make_plan([22, 22], width=128, height=64)
+        plan.selflift, = SELFLIFT().pack(
+            latent_upscale_model=TestLatentUpscaler(), enable_tiling=True, tile_count=2, tile_overlap=16,
+        )
+        seen = []
+        observe = adapter.SegmentProtection._observe
+
+        def count(guard, executor, x, timestep, context, options, *args, **kwargs):
+            seen.append((guard.stage, x[0].shape[2] - guard.shapes[0][2], options.get(spatial_tiles.SPATIAL_TILE_KEY)))
+            return observe(guard, executor, x, timestep, context, options, *args, **kwargs)
+
+        with patch.object(adapter.SegmentProtection, "_observe", count), \
+                patch.object(spatial_tiles, "MAX_PIXELS_NO_TILE", 32):
+            for lock, keystone, low in ((1, True, [0, 1]), (2, False, [0, 0]), (3, True, [0, 0])):
+                with self.subTest(late_lock=lock, keystone=keystone):
+                    seen.clear()
+                    out = self.run_plan(plan, config(keystone=keystone, capstone=True, late_lock=lock), steps=4)
+                    self.assertEqual(out[4], [22, 22])
+                    self.assertEqual(seen[:2], [("selflift_low", active, None) for active in low])
+                    expected = [("selflift_high", int(step >= lock), tile)
+                                for step in (2, 3) for tile in (("W", 0, 6), ("W", 3, 8))]
+                    self.assertEqual(seen[2:], expected)
+
+    def test_selflift_resume_reads_protected_native_low_carry(self):
+        plan = make_plan([22, 22])
+        plan.selflift, = SELFLIFT().pack(latent_upscale_model=TestLatentUpscaler())
+        prepare = adapter.SegmentProtection.prepare
+        prefixes = []
+
+        def inspect_prepare(guard, model, latent, sigmas):
+            if guard.shot == 2 and guard.stage == "selflift_low":
+                prefixes.append(latent["samples"].unbind()[0][:, :, :guard.prefix_steps].clone())
+            if guard.shot == 2 and guard.stage == "selflift_high" and len(prefixes) == 1:
+                raise model_management.InterruptProcessingException()
+            return prepare(guard, model, latent, sigmas)
+
+        with patch.object(adapter.SegmentProtection, "prepare", inspect_prepare):
+            with self.assertRaises(model_management.InterruptProcessingException):
+                self.run_plan(plan, config(), steps=3)
+            root = self.out / "minimax_seg_cache" / "mock_101"
+            self.assertFalse((root / "seg_0001.meta.json").exists())
+            av = torch.load(root / "seg_0000.av.pt", weights_only=False)
+            self.assertTrue(torch.equal(prefixes[0], av[core.SELFLIFT_LOW_VIDEO_KEY]))
+            plan.run_indices = frozenset({1})
+            with self.assertLogs(level="INFO") as logs:
+                out = self.run_plan(plan, config(), steps=3)
+        self.assertTrue(torch.equal(prefixes[0], prefixes[1]))
+        self.assertEqual(out[4], [22, 22])
+        self.assertTrue(any("loaded protected segment 1 from cache" in line for line in logs.output))
+        self.assertFalse(self.model.object_patches)
+        attn = self.model.model.diffusion_model.blocks[31].attn
+        self.assertIs(attn.forward.__func__, type(attn).forward)
+
+    def test_selflift_same_canvas_and_disabled_protection(self):
+        plan = make_plan([22, 22])
+        plan.selflift, = SELFLIFT().pack(lowres_scale=1.0)
+        with self.assertLogs(level="INFO") as logs:
+            out = self.run_plan(plan, config())
+        self.assertEqual(out[4], [22, 22])
+        self.assertTrue(any("stage=first_pass Context Noise observed" in line for line in logs.output))
+        self.assertFalse(any("stage=selflift_" in line for line in logs.output))
+        plan.selflift, = SELFLIFT().pack(latent_upscale_model=TestLatentUpscaler())
+        native = self.run_plan(plan, None, node_id="native", steps=3)
+        disabled = self.run_plan(plan, config(enabled=False), node_id="disabled", steps=3)
+        self.assertEqual(native[4], disabled[4])
+        self.assertTrue(torch.equal(native[0], disabled[0]))
 
     def test_cache_resume_regenerate_isolation_and_fail_closed(self):
         settings = config()

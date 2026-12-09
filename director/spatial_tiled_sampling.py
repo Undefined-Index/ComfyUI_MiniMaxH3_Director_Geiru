@@ -23,6 +23,7 @@ log = logging.getLogger("ComfyUI-MiniMaxH3-Director.director.spatial_tiles")
 VAE_SPATIAL = 16
 # Long-side pixel size at or below this skips tiling (same 16× latent grid as H3).
 MAX_PIXELS_NO_TILE = 384
+SPATIAL_TILE_KEY = "director_spatial_tile"
 
 
 def clamp_n_tiles(raw: Any) -> int:
@@ -502,7 +503,12 @@ def _tiled_model_call(
                 return _invoke_model(model_k, x, sigma, denoise_mask, call_kw)
             base.latent_shapes = tile_shapes
             try:
-                pred = _invoke_model(model_k, tile_x, sigma, tile_mask, call_kw)
+                tile_call = call_kw
+                if model_options is not None:
+                    tile_options = dict(model_options.get("transformer_options", {}))
+                    tile_options[SPATIAL_TILE_KEY] = (axis, ax_start, ax_end)
+                    tile_call = dict(call_kw, model_options=dict(model_options, transformer_options=tile_options))
+                pred = _invoke_model(model_k, tile_x, sigma, tile_mask, tile_call)
             finally:
                 _restore_payloads(restorations)
                 base.latent_shapes = saved_shapes

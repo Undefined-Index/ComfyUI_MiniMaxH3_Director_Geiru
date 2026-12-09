@@ -17,7 +17,7 @@ fork 以该 Director 提交为基线，根模块注册 Director 与 `H3DirectorG
 3. Director 的 `guide` 路径使用 `h3_motion_context.apply_motion_context` 添加参考/关键帧条件，按需要使用 Director 原有的 H3 布局及条件补丁。 `continue` 路径使用 `h3_latent_continue.apply_latent_continue`，把上一段 AV 尾部写入目标前缀，生成视频噪声遮罩和音频余弦释放遮罩。 `install_continue_prefix_remask` 在 shifted MODEL 上安装每步动态重绘和 H3 条件遮罩同步。样本预算按前缀和可见长度扩充。解码后 Director 同步裁掉视频及 PCM 前缀。原版相位对齐可能裁减上一段成片，保完整选项也可以增加导出长度。
 4. `core_sampling.sample_single_stage` 构造 `MiniMaxH3SigmaShift → BasicScheduler/外接 SIGMAS → BasicGuider/CFGGuider → SamplerCustomAdvanced`。标准 guider 将 AV 和遮罩按流打包，静态遮罩在 `MiniMaxH3.extra_conds` 预处理并按 2×2 空间 patch 池化、量化到 1/256。H3 用 `mask × sigma` 决定目标行 timestep。 `PackedLayout` 依次建 text、references、target audio、target video 的 span。最后两个 span 是目标 AV。模型把布局放到仅用于该次前向的 `transformer_options["minimax_h3_layout"]`。
 5. `segment_cache.py` 分别保存成片帧、音频、最终 AV latent、交接元数据和可选一采缓存。选择运行会重跑指定段，其余段可从缓存或源视频补出。本扩展复用完整分段的提交点，段内采样中断会重跑该段。
-6. `refine_sampling.py::apply_segment_refine` 可以复用确认过的一采缓存。它清除旧噪声遮罩，按二采目标画布调整条件与 latent，经 `_relock_continue_refine` 重建前缀，再把 remask 注册到同一个 `sample_single_stage` 入口。Latent Upscale 只改变视频空间尺寸，音频流随 AV 重新打包，`h3_latent_upscale.py` 还按前后缀分别处理放大接缝。后续适配可以复用新增的采样准备钩子，但需为每个采样阶段建立独立锚点和交接状态，并在目标画布重建 Masked Hold。本版在一采前阻止该组合及 SelfLift、FaceRefine、RelayVSR 等多阶段路径。
+6. `refine_sampling.py::apply_segment_refine` 可以复用确认过的一采缓存。它清除旧噪声遮罩，按二采目标画布调整条件与 latent，经 `_relock_continue_refine` 重建前缀，再把 remask 注册到同一个 `sample_single_stage` 入口。Latent Upscale 只改变视频空间尺寸，音频流随 AV 重新打包，`h3_latent_upscale.py` 还按前后缀分别处理放大接缝。后续适配可以复用新增的采样准备钩子，但需为每个采样阶段建立独立锚点和交接状态，并在目标画布重建 Masked Hold。保护启用时会在采样前拒绝 Refine、FaceRefine、Semantic Bridge 和 RelayVSR。
 
 ## Geiru Toneido Default
 
@@ -29,6 +29,14 @@ fork 以该 Director 提交为基线，根模块注册 Director 与 `H3DirectorG
 - **Capstone 和 Late Lock** 属于可选扩展，Toneido 默认关闭 Capstone。使用 Geiru Motion Context Adapter 的 `_capstone_index` 取 source clip 最后一个单帧 latent，交给 `H3ClownLateLock.patch` 的原生 back slot。默认在完成 4 步后拼到目标视频的末尾，仅存在于模型前向，模型输出在返回采样器前裁回原长。选择 0 就从第一步启用。front Late Lock 未启用，因为上游修改的是 sampler mask，所审计的 H3 还预计算了 DiT 的 conditioning mask。原生 back slot 随前向传递附加遮罩和形状，可单独使用。
 - **Motion Context Adapter** 的完整节点需要 NikoDemon Motion Context 0.9 的 H3MC note、`context`、`hold=masked`、`held=(dst,n)`、`chain_folder`、`shot` 和 `MiniMaxH3MotionContextLoadLatent`。它对二采和 Chain Upscale 有自己的记录及开关。Director 只有 `_director_continue_prefix_steps` 等元数据与独立的 AV 缓存文件。不能把 Director latent 直接接到它，也无需伪造另一插件的链或安装该插件。适配器在 Director 的采样边界补齐 Geiru 的实际遮罩和 held indices。
 
+## SelfLift 渐进一采
+
+SelfLift 仍将同一条 Euler schedule 分成低清和高清两段。两段分别在各自的 SigmaShift、目标 latent 和 sigmas 确定后安装 Geiru。低清阶段使用已完成来源段的锚点，按空间尺寸缩放到低清 latent 网格。高清阶段使用该来源段的全尺寸锚点。Late Lock 使用全程步数，在每个阶段转为该阶段的相对步数。启用高清分块时，Capstone 使用与当前视频块相同的裁剪及边界填充。
+
+低清采样结束会先验证 Geiru 的槽位恢复。随后用干净的前缀覆盖低清回调 x0 对应的槽位，再交给 3D latent 放大器。升维和 Euler 交接继续使用原来的自由区和音频状态。高清阶段持有 Director 构造的全尺寸前缀，再由 Geiru 调整采样时的遮罩和注意力。
+
+已有原生低清尾部且上一段导出结束点与 VAE 相位一致时，低清阶段复用该低清尾部。使用像素重编码的交接由准确的成片尾部缩放得到低清前缀。开启原生低清续接时，最终 AV 缓存也记录低清视频 latent，与导出和分段 revision 一起提交。续跑时只读取匹配的已提交记录。
+
 ## 改动边界
 
 | Director 文件 | 适配原因 |
@@ -38,10 +46,12 @@ fork 以该 Director 提交为基线，根模块注册 Director 与 `H3DirectorG
 | `director/executor_core.py` | 生命周期委派、调用一采适配钩子、验证/存入交接、保持 RV2V 导出长度和记录参考读取区间。 |
 | `director/h3_latent_continue.py` | 可选的全锁视频前缀。上一段可见末尾离开 VAE 相位网格时，使用原有像素回编码路径，保留音频交接；这一模式下不截短上一段成片。 |
 | `director/core_sampling.py` | 在 SigmaShift 和 sigmas 确定之后、guider 构建之前允许替换本段 MODEL 和 LATENT。 |
+| `director/selflift/sample.py` | 在低清和高清两次采样分别接入保护，在升维前恢复前缀。 |
+| `director/spatial_tiled_sampling.py` | 在每次分块前向传递该块的空间区间，用于裁剪 Capstone。 |
 | `director/segment_cache.py` | 利用原有缓存目录和格式记录保护指纹，拒绝跨保护模式、参数及前序生成版本的 stale 回读。受保护缓存最后发布元数据。 |
 
 保护开启后，Director 继续读取当段的同一逻辑范围。针对未落到 17k+5 的源片段，用 Director 的镜像延展工具补齐参考 latent 编码所需的临时帧。导出仍使用每段原始可见长度，扩展没有给条件添加前段参考视频，也没有移动或重写 `minimax_refs` 的 token span。延展、段间前缀和 Capstone 都不会增加导出的帧数。实际动作、运镜和去衰减效果仍需云端真实 H3 A/B。
 
 隔离以 Director 的缓存名和节点 ID、采样配置、上游模型图和源素材标识为基础。每次成功生成写入新 revision，后续段记录直接前驱和当前 Keystone 来源的 revision。重跑锚点后，旧后继不会被当作有效的引导缓存。每次执行最多保留两个紧凑 CPU 锚点，按需从已验证的 Director AV 缓存恢复。中断后从上一个已提交段继续。跳过段只允许使用匹配的缓存，Director 仍按既有选择运行规则输出匹配的缓存或源视频占位。相同工作流应通过一个 ComfyUI 队列写同一缓存目录。
 
-禁用或断开扩展时不调用 Geiru，使用 Director 原有的采样分支和原生缓存。Hybrid Windows、动态前置 Late Lock、二采、放大、修脸、SelfLift、Semantic Bridge、RelayVSR 和多 GPU 模型补丁组合留待独立验证。
+禁用或断开扩展时不调用 Geiru，使用 Director 原有的采样分支和原生缓存。Hybrid Windows、动态前置 Late Lock、二采、放大、修脸、Semantic Bridge、RelayVSR 和多 GPU 模型补丁组合留待独立验证。

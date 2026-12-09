@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import logging
 from typing import Any, Callable
 
 import torch
 
 from ..core_sampling import ShiftedModelCache, sample_single_stage
-from ..h3_latent_continue import PREFIX_STEPS_KEY
+from ..h3_latent_continue import PREFIX_LATENT_SOURCE_KEY, PREFIX_STEPS_KEY
 from ..h3_motion_context import _repack_av_streams, av_pixel_size
 from .carry import (
     copy_low_tail,
@@ -209,11 +210,27 @@ def sample_selflift_stage(
     vae=None,
     canvas_width: int = 0,
     canvas_height: int = 0,
+    stage_protection=None,
 ):
     """Run low-res prefix + 3D lift + high-res tail. Returns (high_av, low_carry)."""
     def notify(phase: str, value: float) -> None:
         if on_phase:
             on_phase(phase, value)
+
+    def run_stage(stage, *, step_offset=0, total_steps=None, anchor_resize=None, **kwargs):
+        context = (
+            stage_protection(stage=stage, step_offset=step_offset, total_steps=total_steps,
+                             anchor_resize=anchor_resize)
+            if stage_protection is not None else nullcontext()
+        )
+        with context as guard:
+            sampled = sample_single_stage(
+                prepare_sample=guard.prepare if guard is not None else None,
+                **kwargs,
+            )
+            if guard is not None:
+                sampled, _ = guard.finish(sampled)
+            return sampled
 
     sampler_use = require_euler(sampler_name, pack)
     high_model = pack.get("sample_model") if pack.get("sample_model") is not None else model
@@ -229,7 +246,8 @@ def sample_selflift_stage(
     low_w, low_h = lowres_canvas(high_w, high_h, scale)
     if is_same_canvas((low_w, low_h), (high_w, high_h)):
         log.info("SelfLift scale=%.3f is a no-op at %dx%d; using single-stage sample.", scale, high_w, high_h)
-        out = sample_single_stage(
+        out = run_stage(
+            "first_pass",
             model=high_model,
             positive=positive,
             negative=negative,
@@ -279,11 +297,15 @@ def sample_selflift_stage(
 
     low_latent = resize_av_video(latent, dst_lat_h, dst_lat_w, upsample)
     low_latent = stamp_continue_keys(low_latent, latent)
-    if pack.get("native_low_carry", True) and prev_low_carry is not None and int(pin_frames or 0) > 0:
-        low_latent = copy_low_tail(
-            low_latent, prev_low_carry, int(pin_frames), end_frame=prev_end_frame
-        )
-        low_latent = stamp_continue_keys(low_latent, latent)
+    native_low_carry = pack.get("native_low_carry", True)
+    if native_low_carry and prev_low_carry is not None and int(pin_frames or 0) > 0:
+        if stage_protection is None or latent.get(PREFIX_LATENT_SOURCE_KEY):
+            low_latent = copy_low_tail(
+                low_latent, prev_low_carry, int(pin_frames), end_frame=prev_end_frame
+            )
+            low_latent = stamp_continue_keys(low_latent, latent)
+        else:
+            log.info("SelfLift low-carry: using the resized, re-encoded export tail.")
     if prefix_steps > 0:
         low_latent = lock_prefix_keep_mask(low_latent, prefix_steps)
 
@@ -341,7 +363,10 @@ def sample_selflift_stage(
     )
 
     notify("selflift_low", 0)
-    _ = sample_single_stage(
+    run_stage(
+        "selflift_low",
+        total_steps=n_steps,
+        anchor_resize=upsample,
         model=model,
         positive=low_positive,
         negative=negative,
@@ -380,11 +405,13 @@ def sample_selflift_stage(
     target_lat_h = int(high_streams[0].shape[-2])
     target_lat_w = int(high_streams[0].shape[-1])
 
-    # Native low-res carry in storage/VAE space (matches resized low_latent).
-    try:
-        low_carry = {"samples": _process_latent_out(shifted_hi, x0_low)}
-    except Exception:
-        low_carry = {"samples": x0_low}
+    low_carry = None
+    if stage_protection is None:
+        # Native low-res carry in storage/VAE space (matches resized low_latent).
+        try:
+            low_carry = {"samples": _process_latent_out(shifted_hi, x0_low)}
+        except Exception:
+            low_carry = {"samples": x0_low}
 
     if not pack.get("h3_latent_model") and pack.get("latent_upscale_ref") is None:
         raise ValueError(
@@ -403,6 +430,16 @@ def sample_selflift_stage(
         log.warning("SelfLift process_out skipped (%s); lifting in callback space.", exc)
         z0_low_vae = video_x0
         fmt = None
+
+    if stage_protection is not None:
+        if prefix_steps > 0:
+            # The sampler restores its returned latent after the final callback.
+            # Use the original held video for the lift and keep the callback's free rows and audio.
+            clean_video = _streams(low_latent["samples"])[0][0]
+            z0_low_vae = z0_low_vae.clone()
+            z0_low_vae[:, :, :prefix_steps] = clean_video[:, :, :prefix_steps].to(z0_low_vae)
+        if native_low_carry:
+            low_carry = {"samples": (z0_low_vae,)}
 
     lifted_vae = lift_video_tensor(
         z0_low_vae,
@@ -555,34 +592,34 @@ def sample_selflift_stage(
         _capture_preview(int(step), int(total), x0, x)
 
     notify("selflift_high", 0)
-    try:
-        high_out = sample_single_stage(
-            model=high_model,
-            positive=positive,
-            negative=negative,
-            latent=high_latent,
-            seed=seed,
-            cfg=cfg,
-            steps=max(1, n_steps - k),
-            sampler_name=sampler_use,
-            scheduler=scheduler,
-            shift_video=shift_video,
-            shift_audio=shift_audio,
-            sigmas=high_sigmas,
-            on_phase=None,
-            on_step_preview=None,
-            on_step_state=_high_state,
-            preview_every=-1 if on_step_preview is None else preview_every,
-            after_shift=after_shift,
-            shift_cache=shift_cache,
-            enable_tiling=bool(pack.get("enable_tiling")),
-            tile_count=int(pack.get("tile_count") or 2),
-            tile_overlap=int(pack.get("tile_overlap") or 128),
-            zero_noise=high_zero_noise,
-            noise_override=high_noise,
-        )
-    except Exception:
-        raise
+    high_out = run_stage(
+        "selflift_high",
+        step_offset=k,
+        total_steps=n_steps,
+        model=high_model,
+        positive=positive,
+        negative=negative,
+        latent=high_latent,
+        seed=seed,
+        cfg=cfg,
+        steps=max(1, n_steps - k),
+        sampler_name=sampler_use,
+        scheduler=scheduler,
+        shift_video=shift_video,
+        shift_audio=shift_audio,
+        sigmas=high_sigmas,
+        on_phase=None,
+        on_step_preview=None,
+        on_step_state=_high_state,
+        preview_every=-1 if on_step_preview is None else preview_every,
+        after_shift=after_shift,
+        shift_cache=shift_cache,
+        enable_tiling=bool(pack.get("enable_tiling")),
+        tile_count=int(pack.get("tile_count") or 2),
+        tile_overlap=int(pack.get("tile_overlap") or 128),
+        zero_noise=high_zero_noise,
+        noise_override=high_noise,
+    )
     notify("selflift_high", 1)
 
     if isinstance(high_out, dict) and "samples" in high_out:
@@ -591,6 +628,8 @@ def sample_selflift_stage(
         samples = high_out
         high_out = {"samples": samples}
     if not _isfinite_av(samples):
+        if stage_protection is not None:
+            raise RuntimeError("SelfLift: Geiru high-res output contains non-finite latents.")
         log.warning("SelfLift high-res output has NaN; falling back to last finite x0.")
         high_out = dict(high_out)
         recovered = _from_callback(last_ok["samples"], high_latent)

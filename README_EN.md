@@ -7,14 +7,20 @@ Geiru fork maintained by Undefined-Index. [Upstream Director by AIMixer](https:/
 
 ## Geiru segment protection
 
-This fork integrates Geiru Toneido's Keystone, Keystone Attention, and Context Noise into single-pass 24 fps RV2V. The recursive clone includes the pinned official Geiru source. The optional Capstone uses Geiru's back-slot Late Lock.
+This fork integrates Geiru Toneido's Keystone, Keystone Attention, and Context Noise into the standard and SelfLift first-pass paths for 24 fps RV2V. The recursive clone includes the pinned official Geiru source. The optional Capstone uses Geiru's back-slot Late Lock.
 
 1. Import the [RV2V example](example_workflows/minimax_h3_director_rv2v_geiru.json), select H3 Ref2VA, CLIP, and both VAEs, then provide source video and reference images.
 2. Enable **Segment continuity**, select **Guide + redraw** with 22 context frames, and enable **From prev** for segments that should carry context.
 3. Connect **H3 Director Geiru Protection** to `geiru_protection`. The defaults are 0.8 Context Noise and 10 Keystone Attention. The Director's redraw strength applies to the original mode.
 4. Switch `enabled` off for the original A/B baseline. Keep the inputs and sampling settings fixed and use separate cache names.
 
-Geiru protection currently covers one sampling pass. Refine, upscaling, SelfLift, FaceRefine, Semantic Bridge, RelayVSR, and Hybrid Windows integration are pending. Production H3 quality, motion and camera adherence, and GPU resource usage need cloud validation.
+### Using SelfLift with Geiru
+
+1. Keep Geiru connected and wire **MiniMax H3 Director SelfLift** to the Director's `selflift` input.
+2. Select the H3 3D latent upscaler in SelfLift. Put the weights in `ComfyUI/models/latent_upscale_models/` and use Euler. With eight steps, a scale of 0.5 and two high-resolution steps give six low-resolution steps, a 3D lift, and two high-resolution steps.
+3. For a segment that carries context, check the protection and restoration logs for `stage=selflift_low` and `stage=selflift_high`. The Geiru defaults are 0.8 Context Noise and 10 Keystone Attention. When Capstone is enabled, Late Lock counts steps across both stages. A setting of 4 enables it from step 5.
+
+The standard first pass has been run on a cloud GPU. SelfLift and cache recovery passed CPU integration tests. Production model quality and GPU resource use still need cloud validation.
 
 [Installation and updates](#installation) · [Architecture](docs/geiru/ARCHITECTURE.md) · [Cloud validation](docs/geiru/CLOUD_TEST.md)
 

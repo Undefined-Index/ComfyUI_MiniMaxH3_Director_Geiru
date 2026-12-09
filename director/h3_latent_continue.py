@@ -34,6 +34,7 @@ log = logging.getLogger("ComfyUI-MiniMaxH3-Director.h3_latent_continue")
 
 CONTINUE_PIPELINE_ID = "minimax_h3_latent_continue_v4"
 PREFIX_STEPS_KEY = "_director_continue_prefix_steps"
+PREFIX_LATENT_SOURCE_KEY = "_director_continue_prefix_from_latent"
 CONTINUE_SEAM_KEY = "_director_continue_seam_min"
 SEAM_TAPER_TOKENS = 4
 # 0 = hard-copy the seam tokens (sampler keeps latent_image). H3 also treats
@@ -295,6 +296,8 @@ def apply_latent_continue(
     out["noise_mask"] = _nested(video_mask, audio_mask, template)
     out[PREFIX_STEPS_KEY] = int(t_tail)
     out[CONTINUE_SEAM_KEY] = float(seam)
+    if lock_video_prefix:
+        out[PREFIX_LATENT_SOURCE_KEY] = video_src == "latent"
     log.info(
         "Director continue: wrote %d video tokens (%s, %df) + %d audio ticks; "
         "prefix mask head=%.2f seam=%.2f (floor=%.2f, no cond-pin); "

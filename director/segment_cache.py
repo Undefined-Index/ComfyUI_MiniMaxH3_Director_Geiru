@@ -35,6 +35,7 @@ log = logging.getLogger("ComfyUI-MiniMaxH3-Director.director.cache")
 
 SOURCE_VIDEO_FP_KEY = "source_video"
 SAMPLE_EXTENSION_FP_KEY = "sampling_extension"
+SELFLIFT_LOW_VIDEO_KEY = "selflift_low_video"
 
 # External-group (graph-wired i2v_groups / r2v_groups) identity. Stamped by
 # build_plan_from_external_groups from the frontend wiring witness's per-group

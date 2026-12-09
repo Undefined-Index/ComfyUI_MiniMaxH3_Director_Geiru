@@ -27,15 +27,17 @@ python -m pip install -r requirements-geiru.txt
 | 6 同条件 A/B | 使用独立缓存名，只切换 `enabled`；固定输入、模型、seed、prompt、采样器、步数、scheduler、shift、CFG、参考图顺序和分辨率。 | 对照第 1、末段及接缝两侧，比较同一场景的 Y 中位数和 P10/P90、色彩偏移、对比和纹理细节。参考源中有真实光变时按相同动作时间点对齐再比较。记录人物、服装、场景和运动的观察。 |
 | 7 连续和续跑 | 生成 5–10 段。中断正在采样的一段，重启后只勾选该段及后续。再单独重跑来源段并选择远端旧后续。 | 只复用已提交、设置匹配的前驱。锚点能从 AV 缓存恢复。旧依赖被拒绝并列出需补跑的段。所选时间轴范围与输出一致。 |
 | 8 分钟级 | 1344×768，保持 24 fps，先以分段导出通过完整链，再检查合并。 | 用 `nvidia-smi` 和进程 RSS 记录各段峰值，记录缓存尺寸、单段耗时、总帧数、音视频时长与多段质量。段间重载出现的耗时计入结果。 |
-| 9 二采与放大 | 分别接 Director Refine（同尺寸和 Latent Upscale）、SelfLift、VSR，开启保护做拒绝测试，之后关闭保护验证原版路线。 | v1 应在一采前报出不支持的组合。保护二采、精修和放大仅在独立适配完成后验收效果。 |
+| 9 SelfLift | 保留 Geiru 连线，接上 Director SelfLift，选择 H3 3D latent 放大权重。用 8 步 Euler、缩放 0.5、高清 2 步和 22 帧上下文在 240 帧分段上运行。 | 确认第二段有 `stage=selflift_low` 和 `stage=selflift_high` 的 Context Noise、Keystone Attention 和槽位恢复日志。检查输出每段仍为 240 帧。用不同缓存名只切换 Geiru 的 `enabled`，对比段尾色彩、人物细节和接缝。 |
+| 10 SelfLift 续跑与分块 | 中断高清阶段，再选择该段继续。另用 VAE 同相位片段验证原生低清断点续跑。开启高清分块及 Capstone，以 `late_lock=6` 重跑。 | 续跑复用已提交的前段缓存。分块前向从全程第 7 步开始观测到 Capstone。 |
+| 11 二采与放大 | 分别接 Director Refine（同尺寸和 Latent Upscale）与 VSR 并开启保护。 | 采样前提示断开不支持的节点。 |
 
 至少跑一组导出 PCM 来自生成音频的保护流程，除原声对齐外还需查看合并的音频采样数和接缝波形。保留固定源素材的截图和指标，避免把“完成任务”当作画质验收。
 
 ## 日志与文件检查
 
 - `RV2V timeline=[a:b) source=… read=… conditioned=… pictures=…` 是每段逻辑范围、映射到素材的半开帧区间、读取帧数、参考编码提交帧数和图片数。映射按 24 fps 解码后的源索引记录。
-- `stage=first_pass AV=… prefix=… Keystone source=…` 对应目标 AV 形状、锁定前缀和锚点来源。 `Director continue: wrote … (latent/pixels, …)` 表明该次交接使用哪条路径。
-- `Context Noise prepared ramp` 和 `Context Noise observed in H3 DiT mask` 分别对应准备和入模。 `Keystone Attention resolved H3 target-video token ranges` 之后核对 Geiru 自己报告的份额。 `first_pass complete protection=… restored_slots=…` 表明采样结束并核验恢复。
+- `stage=first_pass AV=… prefix=… Keystone source=…` 对应目标 AV 形状、锁定前缀和锚点来源。SelfLift 两阶段分别记录 `selflift_low` 和 `selflift_high`。 `Director continue: wrote … (latent/pixels, …)` 表明该次交接使用哪条路径。
+- `Context Noise prepared ramp` 和 `Context Noise observed in H3 DiT mask` 分别对应准备和入模。 `Keystone Attention resolved H3 target-video token ranges` 之后核对 Geiru 自己报告的份额。 `complete protection=… restored_slots=…` 表明对应阶段结束并核验恢复。
 - `cache=generated`、`cache=disk`、`cache=hit`、`cache=miss` 和 `protected cache committed revision` 对应锚点及分段提交状态。输入或缓存损坏时保留异常栈。
 - 用 `ffprobe` 核对时间基、解码帧数和音视频时长。分段导出时用实际 MP4 文件，不用 Director 最后一段的 IMAGE 预览来算全片帧数。
 

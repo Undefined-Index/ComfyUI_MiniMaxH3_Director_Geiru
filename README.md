@@ -6,14 +6,20 @@
 
 ## Geiru 段间保护
 
-本 fork 在 24 fps RV2V 单采样中使用 Geiru Toneido 的 Keystone、Keystone Attention 和 Context Noise。递归克隆会同时取到固定版本的官方 Geiru 源码。可选 Capstone 使用 Geiru 的后置 Late Lock。
+本 fork 在 24 fps RV2V 的常规一采和 SelfLift 渐进一采中使用 Geiru Toneido 的 Keystone、Keystone Attention 和 Context Noise。递归克隆会同时取到固定版本的官方 Geiru 源码。可选 Capstone 使用 Geiru 的后置 Late Lock。
 
 1. 导入 [RV2V 示例](example_workflows/minimax_h3_director_rv2v_geiru.json)。选择 H3 Ref2VA、CLIP 与双 VAE，上传源视频和参考图。
 2. 打开「段间引导」，选择「引导+重绘」和 22 帧上下文。需要衔接的段开启「引用上段」。
 3. 把 **H3 Director Geiru Protection** 接入 `geiru_protection`。默认 Context Noise 为 0.8，Keystone Attention 为 10。导演台「重绘幅度」只在原版「引导+重绘」下生效。
 4. 关闭 Geiru 节点的 `enabled` 即可跑原版 A/B 基线。两次保持相同输入和采样设置，使用不同缓存名。
 
-保护目前覆盖一采。二采、放大、SelfLift、FaceRefine、Semantic Bridge、RelayVSR 和 Hybrid Windows 留待适配。真实画质、动作与运镜遵循和分钟级资源占用仍待 GPU 验证。
+### 与 SelfLift 一起使用
+
+1. 保留 Geiru 连线，再把 **MiniMax H3 Director SelfLift** 接到导演台的 `selflift` 口。
+2. 在 SelfLift 节点选择 H3 3D latent 放大权重，权重放在 `ComfyUI/models/latent_upscale_models/`。使用 Euler。8 步时，默认的缩放系数 0.5 和高清 2 步对应低清 6 步、3D 升维、高清 2 步。
+3. 在启用「引用上段」的片段中，检查 `stage=selflift_low` 和 `stage=selflift_high` 的保护与恢复日志。默认的 Context Noise 0.8 和 Keystone Attention 10 可沿用。启用 Capstone 时，Late Lock 按两阶段合计步数计时。8 步填 4 会从第 5 步启用。
+
+普通一采已在云端实跑。SelfLift 双阶段和续跑已通过 CPU 集成测试，真实权重下的画质和 GPU 占用待云端复测。
 
 [安装与更新](#安装) · [实现架构](docs/geiru/ARCHITECTURE.md) · [云端验证](docs/geiru/CLOUD_TEST.md)
 

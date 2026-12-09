@@ -13,7 +13,7 @@ class H3DirectorGeiruProtection(io.ComfyNode):
             node_id="H3DirectorGeiruProtection",
             display_name="H3 Director Geiru Protection",
             category="video/MiniMax H3 Director",
-            description="Geiru Toneido protection for Director RV2V. Off selects Director's original sampling.",
+            description="Geiru Toneido protection for Director RV2V, including SelfLift. Off selects Director's original sampling.",
             inputs=[
                 io.Boolean.Input("enabled", default=True, tooltip="Off selects the original Director path for A/B."),
                 io.Boolean.Input("keystone", default=True, tooltip="Show the source clip's first video latent during sampling."),
@@ -26,7 +26,7 @@ class H3DirectorGeiruProtection(io.ComfyNode):
                 io.Int.Input("head_chunks", default=0, min=0, max=64, tooltip="0 uses Geiru's automatic head grouping."),
                 io.Boolean.Input("capstone", default=False, tooltip="Show the source's last single-frame slot at the back."),
                 io.Int.Input("late_lock", default=4, min=0, max=200,
-                             tooltip="Steps before the optional Capstone appears. 0 starts with it."),
+                             tooltip="Steps before Capstone appears on the full schedule, including both SelfLift stages. 0 starts with it."),
             ],
             outputs=[Protection.Output(display_name="protection")],
         )

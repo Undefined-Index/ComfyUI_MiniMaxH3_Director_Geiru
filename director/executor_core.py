@@ -5,7 +5,7 @@ from __future__ import annotations
 # Modified for the optional H3 Director Geiru sampling extension.
 
 from contextlib import nullcontext
-
+from functools import partial
 import gc
 import logging
 import time
@@ -79,6 +79,7 @@ from .segment_cache import (
     load_first_pass_av_latent,
     load_first_pass_cache,
     load_first_pass_frames_stale,
+    SELFLIFT_LOW_VIDEO_KEY,
     load_first_pass_low_carry,
     load_segment_audio,
     load_segment_av_latent,
@@ -859,11 +860,15 @@ def execute_director_plan_core(
                     completed_first_pass_av[prev_idx] = prev_first_pass_av
             prev_low_carry = completed_low_carry.get(prev_idx)
             if prev_low_carry is None and prev_seg is not None and selflift_enabled(plan):
-                prev_low_carry = load_first_pass_low_carry(
-                    node_id, prev_seg, plan, allow_stale=True
-                )
-                if prev_low_carry is not None:
-                    completed_low_carry[prev_idx] = prev_low_carry
+                if protection is not None:
+                    low_video = (prev_av or {}).get(SELFLIFT_LOW_VIDEO_KEY)
+                    if torch.is_tensor(low_video):
+                        prev_low_carry = {"samples": (low_video,)}
+                        log.info("SelfLift low-carry: loaded protected segment %d from cache.", prev_idx + 1)
+                else:
+                    prev_low_carry = load_first_pass_low_carry(
+                        node_id, prev_seg, plan, allow_stale=True
+                    )
             prev_handoff = completed_av_handoff.get(prev_idx)
             if prev_handoff is None and prev_seg is not None:
                 prev_handoff = load_segment_handoff_meta(
@@ -1347,6 +1352,12 @@ def execute_director_plan_core(
             except Exception as exc:
                 log.debug("Live TAE preview skipped: %s", exc)
 
+        stage_protection = None
+        if protection is not None:
+            stage_protection = partial(
+                protection.segment, seg.index, prefix_steps,
+                lambda source: load_segment_av_latent(node_id, all_segments[source], plan),
+            )
         t_sample = time.perf_counter()
         if skip_first_sample:
             samples = pre_cache["av_latent"]
@@ -1388,6 +1399,7 @@ def execute_director_plan_core(
                 vae=vae,
                 canvas_width=ctx_w,
                 canvas_height=ctx_h,
+                stage_protection=stage_protection,
             )
             if isinstance(low_carry, dict) and "samples" in low_carry:
                 completed_low_carry[seg.index] = low_carry
@@ -1399,11 +1411,7 @@ def execute_director_plan_core(
                 f"carry={'on' if sl.get('native_low_carry', True) and use_motion_context else 'off'}"
             )
         else:
-            guard_context = (
-                protection.segment(seg.index, prefix_steps, lambda source: load_segment_av_latent(
-                    node_id, all_segments[source], plan,
-                )) if protection is not None else nullcontext()
-            )
+            guard_context = stage_protection() if stage_protection is not None else nullcontext()
             with guard_context as guard:
                 samples = sample_single_stage(
                     model=seg_model,
@@ -1778,12 +1786,16 @@ def execute_director_plan_core(
         )
         t_cache = time.perf_counter()
         if write_cache:
+            cache_av = samples
+            if protection is not None and seg.index in completed_low_carry:
+                low_video, = completed_low_carry[seg.index]["samples"]
+                cache_av = {**samples, SELFLIFT_LOW_VIDEO_KEY: low_video}
             save_segment_cache(
                 node_id,
                 seg,
                 plan,
                 chunk,
-                av_latent=samples,
+                av_latent=cache_av,
                 handoff=handoff,
                 audio=audio_dict if isinstance(audio_dict, dict) else None,
             )
@@ -1968,11 +1980,10 @@ def execute_director_plan_core(
             )
             if cached_first is not None:
                 completed_first_pass_av[seg.index] = cached_first
-            cached_low = load_first_pass_low_carry(
-                node_id, seg, plan, allow_stale=True
-            )
-            if cached_low is not None:
-                completed_low_carry[seg.index] = cached_low
+            if protection is None:
+                cached_low = load_first_pass_low_carry(node_id, seg, plan, allow_stale=True)
+                if cached_low is not None:
+                    completed_low_carry[seg.index] = cached_low
             cached_handoff = load_segment_handoff_meta(
                 node_id, seg, plan, allow_stale=used_stale
             )

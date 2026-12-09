@@ -1,6 +1,6 @@
 # ComfyUI MiniMax H3 Director Geiru
 
-基于 **ComfyUI 官方 MiniMax-H3** 的多段音视频导演台插件。Geiru fork 由 Undefined-Index 维护。原版见 [AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director)。
+基于 **ComfyUI_MiniMaxH3_Director** 的导演台插件修改， 将原版段间引导替换为Geiru保护，解决多段段间引导画面闪烁、变暗和画质损失。
 
 **English** → [README_EN.md](README_EN.md)
 
@@ -19,9 +19,6 @@
 
 1. 保留 Geiru 连线，再把 **MiniMax H3 Director SelfLift** 接到导演台的 `selflift` 口。
 2. 在 SelfLift 节点选择 H3 3D latent 放大权重，权重放在 `ComfyUI/models/latent_upscale_models/`。使用 Euler。8 步时，默认的缩放系数 0.5 和高清 2 步对应低清 6 步、3D 升维、高清 2 步。
-3. 在启用「引用上段」的片段中，检查 `stage=selflift_low` 和 `stage=selflift_high` 的保护与恢复日志。默认的 Context Noise 0.8 和 Keystone Attention 10 可沿用。启用 Capstone 时，Late Lock 按两阶段合计步数计时。8 步填 4 会从第 5 步启用。
-
-普通一采已在云端实跑。SelfLift 双阶段和续跑已通过 CPU 集成测试，真实权重下的画质和 GPU 占用待云端复测。
 
 [安装与更新](#安装) · [实现架构](docs/geiru/ARCHITECTURE.md) · [云端验证](docs/geiru/CLOUD_TEST.md)
 

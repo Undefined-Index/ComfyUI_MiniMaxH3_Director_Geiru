@@ -38,8 +38,10 @@ def interpolate_video_5d(video: torch.Tensor, dst_h: int, dst_w: int, mode: str)
     return out.contiguous()
 
 
-def resize_av_video(latent: dict, dst_h: int, dst_w: int, mode: str = "bilinear") -> dict:
-    """Resize only the video stream; audio is kept. Also resizes noise_mask video."""
+def resize_av_video(
+    latent: dict, dst_h: int, dst_w: int, mode: str = "bilinear", *, mask_mode: str | None = None
+) -> dict:
+    """Resize video and its noise mask, keeping the audio stream at its original size."""
     streams = list(_streams_from_latent(latent))
     video = streams[0]
     streams[0] = interpolate_video_5d(video, dst_h, dst_w, mode)
@@ -47,7 +49,7 @@ def resize_av_video(latent: dict, dst_h: int, dst_w: int, mode: str = "bilinear"
     out["samples"] = _repack_av_streams(streams, latent)
     mask = out.get("noise_mask")
     if mask is not None:
-        out["noise_mask"] = _resize_noise_mask(mask, dst_h, dst_w, mode, template=mask)
+        out["noise_mask"] = _resize_noise_mask(mask, dst_h, dst_w, mask_mode or mode, template=mask)
     return out
 
 

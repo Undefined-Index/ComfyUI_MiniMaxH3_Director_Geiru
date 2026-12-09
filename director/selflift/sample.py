@@ -295,7 +295,9 @@ def sample_selflift_stage(
     if prefix_steps < 1 and int(pin_frames or 0) > 0:
         prefix_steps = prefix_steps_from_pin_frames(pin_frames)
 
-    low_latent = resize_av_video(latent, dst_lat_h, dst_lat_w, upsample)
+    # Geiru requires exact 0/1 mask values before applying Context Noise.
+    low_mask_mode = "nearest" if stage_protection is not None and prefix_steps > 0 else None
+    low_latent = resize_av_video(latent, dst_lat_h, dst_lat_w, upsample, mask_mode=low_mask_mode)
     low_latent = stamp_continue_keys(low_latent, latent)
     native_low_carry = pack.get("native_low_carry", True)
     if native_low_carry and prev_low_carry is not None and int(pin_frames or 0) > 0:

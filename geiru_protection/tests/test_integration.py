@@ -224,8 +224,9 @@ class Integration(unittest.TestCase):
         self.assertTrue(any("Capstone observed" in line for line in logs.output))
 
     def test_selflift_keystone_on_both_canvases_and_clean_prefix_at_lift(self):
-        plan = make_plan([23, 22, 3], width=128, height=64)
-        plan.selflift, = SELFLIFT().pack(latent_upscale_model=TestLatentUpscaler())
+        # At 128 to 96 pixels, bilinear interpolation can round a binary mask below 1.
+        plan = make_plan([23, 22, 3], width=128, height=128)
+        plan.selflift, = SELFLIFT().pack(lowres_scale=0.7, latent_upscale_model=TestLatentUpscaler())
         prepare = adapter.SegmentProtection.prepare
         lift = selflift.lift_video_tensor
         clean_low_prefixes = []
@@ -258,7 +259,7 @@ class Integration(unittest.TestCase):
             out = self.run_plan(plan, config(), steps=4)
         self.assertEqual(out[4], [23, 22, 3])
         self.assertEqual(len(out[0]), 48)
-        self.assertEqual(anchor_sizes, {"selflift_low": (2, 4), "selflift_high": (4, 8)})
+        self.assertEqual(anchor_sizes, {"selflift_low": (6, 6), "selflift_high": (8, 8)})
         self.assertFalse(clean_low_prefixes)
         self.assertEqual(self.clip.refs, [
             [("image", 234), ("image", 246), ("video", color)] for color in (2, 25, 47)

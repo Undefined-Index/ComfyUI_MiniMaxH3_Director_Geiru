@@ -29,7 +29,7 @@ def _file_stamp(path):
         return (str(path), "missing")
 
 
-def _input_graph(prompt, node_id, *, selflift=False):
+def _input_graph(prompt, node_id, *, selflift=False, extra_inputs=()):
     import folder_paths
 
     loader_fields = {"unet_name": "diffusion_models", "ckpt_name": "checkpoints", "vae_name": "vae",
@@ -37,7 +37,7 @@ def _input_graph(prompt, node_id, *, selflift=False):
                      "clip_name3": "text_encoders", "clip_name4": "text_encoders", "lora_name": "loras"}
     nodes = {}
     root = prompt.get(str(node_id), {}).get("inputs", {})
-    input_names = ("model", "video_vae", "audio_vae", "clip")
+    input_names = ("model", "video_vae", "audio_vae", "clip", *extra_inputs)
     if selflift:
         input_names += ("selflift",)
     inputs = {key: root[key] for key in input_names if key in root}

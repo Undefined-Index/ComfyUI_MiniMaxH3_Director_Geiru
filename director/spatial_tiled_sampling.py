@@ -186,6 +186,10 @@ def _crop_ref_block(blk, full_h: int, full_w: int, axis: str, start: int, end: i
     out["latent_w"] = int(work.shape[-1])
     if "latent_t" in out:
         out["latent_t"] = int(work.shape[-3])
+    if "h3_director_codecopsd" in out:
+        from ..codecopsd_acceleration.layout import REF_TAG, tile_reference_tag
+
+        out[REF_TAG] = tile_reference_tag(out[REF_TAG], blk["latent"].shape, axis, start, end)
     return out
 
 

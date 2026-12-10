@@ -20,7 +20,13 @@
 1. 保留 Geiru 连线，再把 **MiniMax H3 Director SelfLift** 接到导演台的 `selflift` 口。
 2. 在 SelfLift 节点选择 H3 3D latent 放大权重，权重放在 `ComfyUI/models/latent_upscale_models/`。使用 Euler。8 步时，默认的缩放系数 0.5 和高清 2 步对应低清 6 步、3D 升维、高清 2 步。
 
-[安装与更新](#安装) · [实现架构](docs/geiru/ARCHITECTURE.md) · [云端验证](docs/geiru/CLOUD_TEST.md)
+[安装与更新](#安装) · [实现架构](docs/geiru/ARCHITECTURE.md)
+
+### 可选 CodecOPSD 参考加速
+
+把 **H3 Director CodecOPSD** 接到 `MiniMaxH3Director.codecopsd`，在节点里选择 `models/loras/` 下已有的 CodecOPSD H3 Ref2VA 专用 LoRA。R2V、RV2V 和常规 V2V 可以使用参考 Token 剪枝和 reference-only LoRA。Geiru 保护与 SelfLift 仍通过各自的配置节点接入。
+
+[安装和参数](docs/codecopsd/README_ZH.md) · [兼容性](docs/codecopsd/COMPATIBILITY.md) · [示例](example_workflows/RV2V_CodecOPSD_Geiru_SelfLift.json)
 
 ![MiniMaxH3Director 工作流截图](docs/screenshot.png)
 
@@ -103,10 +109,10 @@ Refine 的 `nvidia_rtx_vsr` 另需 NVIDIA GPU，可 `pip install nvidia-vfx --ex
 
 ## 安装
 
-在云端启动 ComfyUI 的 Python 环境中运行以下命令。按实际安装目录调整路径。
+使用启动 ComfyUI 的 Python 环境安装依赖。按实际安装目录调整路径。
 
 ```bash
-cd /root/ComfyUI/custom_nodes
+cd /path/to/ComfyUI/custom_nodes
 git clone --recurse-submodules https://github.com/Undefined-Index/ComfyUI_MiniMaxH3_Director_Geiru.git
 cd ComfyUI_MiniMaxH3_Director_Geiru
 python -m pip install -r requirements-geiru.txt

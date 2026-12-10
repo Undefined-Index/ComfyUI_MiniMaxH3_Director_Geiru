@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import comfy.samplers
 
+from ..codecopsd_acceleration.config import SOCKET as CODECOPSD_SOCKET
 from ..director.executor_core import execute_director_plan_core
 from .director_common import (
     finalize_director_outputs,
@@ -72,6 +73,10 @@ class MiniMaxH3Director:
                 **director_timeline_required_inputs(),
             },
             "optional": {
+                "codecopsd": (
+                    CODECOPSD_SOCKET,
+                    {"tooltip": "Optional CodecOPSD reference token pruning and reference-row LoRA for H3 Ref2VA."},
+                ),
                 "geiru_protection": (
                     "MMX_DIR_GEIRU_PROTECTION",
                     {"tooltip": "Optional H3 Director Geiru Protection configuration for single-pass RV2V."},
@@ -220,6 +225,7 @@ class MiniMaxH3Director:
                 "audio_vae": "VAE",
                 "clip": "CLIP",
                 "geiru_protection": "MMX_DIR_GEIRU_PROTECTION",
+                "codecopsd": CODECOPSD_SOCKET,
             }
             for name, want in expected.items():
                 got = input_types.get(name)
@@ -342,6 +348,7 @@ class MiniMaxH3Director:
         cache_name="",
         geiru_protection=None,
         prompt=None,
+        codecopsd=None,
         **kwargs,
     ):
         del kwargs
@@ -366,6 +373,11 @@ class MiniMaxH3Director:
         )
         codec = str(cache_frames_codec or "raw").strip().lower()
         plan.cache_frames_codec = "ffv1" if codec == "ffv1" else "raw"
+        codec_run = None
+        if codecopsd is not None and codecopsd.enabled:
+            from ..codecopsd_acceleration.adapter import CodecRun
+
+            codec_run = CodecRun(codecopsd)
 
         try:
             combined, segment_outputs, segment_audios, report, export_frame_counts, pre_combined, pre_segments, held_for_confirmation, pre_face_combined, pre_face_segments = (
@@ -392,6 +404,7 @@ class MiniMaxH3Director:
                     export_pre_face_refine=export_pre_face_refine,
                     sampling_extension=geiru_protection,
                     prompt=prompt,
+                    codecopsd=codec_run,
                 )
             )
 
@@ -418,3 +431,5 @@ class MiniMaxH3Director:
             for item in getattr(plan, "global_ref_audios", None) or []:
                 if getattr(item, "audio_path", ""):
                     item.audio = None
+            if codec_run is not None:
+                codec_run.close()

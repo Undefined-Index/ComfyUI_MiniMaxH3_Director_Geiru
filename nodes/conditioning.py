@@ -122,6 +122,7 @@ def run_minimax_conditioning(
     ref_video_audios=None,
     ref_audios=None,
     ref_image_size: str = "match",
+    codecopsd=None,
     **kwargs,
 ):
     """Build positive conditioning + AV latent via official MiniMax H3 nodes."""
@@ -129,6 +130,15 @@ def run_minimax_conditioning(
 
     ref_images = ref_images or _reference_images_dict_from_kwargs(kwargs)
     ref_videos = _reference_videos_dict(ref_videos)
+
+    if codecopsd is not None:
+        encoded = codecopsd.encode(
+            clip=clip, vae=vae, audio_vae=audio_vae, prompt=prompt, width=width, height=height, length=length,
+            ref_images=ref_images, ref_videos=ref_videos, ref_video_audios=ref_video_audios, ref_audios=ref_audios,
+        )
+        if encoded is not None:
+            positive, latent = encoded
+            return positive, [], latent, _task_hint(task_key, ref_images, ref_videos)
 
     use_reference = (
         task_key in {"r2v", "v2v", "rv2v"}

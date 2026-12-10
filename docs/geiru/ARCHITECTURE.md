@@ -50,7 +50,7 @@ SelfLift 仍将同一条 Euler schedule 分成低清和高清两段。两段分�
 | `director/spatial_tiled_sampling.py` | 在每次分块前向传递该块的空间区间，用于裁剪 Capstone。 |
 | `director/segment_cache.py` | 利用原有缓存目录和格式记录保护指纹，拒绝跨保护模式、参数及前序生成版本的 stale 回读。受保护缓存最后发布元数据。 |
 
-保护开启后，Director 继续读取当段的同一逻辑范围。针对未落到 17k+5 的源片段，用 Director 的镜像延展工具补齐参考 latent 编码所需的临时帧。导出仍使用每段原始可见长度，扩展没有给条件添加前段参考视频，也没有移动或重写 `minimax_refs` 的 token span。延展、段间前缀和 Capstone 都不会增加导出的帧数。实际动作、运镜和去衰减效果仍需云端真实 H3 A/B。
+保护开启后，Director 继续读取当段的同一逻辑范围。针对未落到 17k+5 的源片段，用 Director 的镜像延展工具补齐参考 latent 编码所需的临时帧。导出仍使用每段原始可见长度，扩展没有给条件添加前段参考视频，也没有移动或重写 `minimax_refs` 的 token span。延展、段间前缀和 Capstone 都不会增加导出的帧数。
 
 隔离以 Director 的缓存名和节点 ID、采样配置、上游模型图和源素材标识为基础。每次成功生成写入新 revision，后续段记录直接前驱和当前 Keystone 来源的 revision。重跑锚点后，旧后继不会被当作有效的引导缓存。每次执行最多保留两个紧凑 CPU 锚点，按需从已验证的 Director AV 缓存恢复。中断后从上一个已提交段继续。跳过段只允许使用匹配的缓存，Director 仍按既有选择运行规则输出匹配的缓存或源视频占位。相同工作流应通过一个 ComfyUI 队列写同一缓存目录。
 

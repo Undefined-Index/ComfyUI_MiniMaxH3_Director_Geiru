@@ -438,6 +438,7 @@ def execute_director_plan_core(
     export_pre_face_refine: bool = False,
     sampling_extension=None,
     prompt=None,
+    codecopsd=None,
 ) -> tuple[
     torch.Tensor,
     list[torch.Tensor],
@@ -472,6 +473,10 @@ def execute_director_plan_core(
     plan.sampling_extension = protection
     if protection is not None and not node_id:
         raise ValueError("Geiru protection needs a Director cache name or node ID for segment recovery.")
+    if codecopsd is not None:
+        codecopsd.prepare_cache(plan, model=model, prompt=prompt, node_id=progress_node_id)
+    elif getattr(plan, "codecopsd_cache", None):
+        plan.codecopsd_cache.clear()
     audio_mode = resolve_audio_mode(plan)
     decode_audio = audio_mode == AUDIO_MODE_GENERATE
     # UI toggle on the player bar (timeline.liveTaePreview); default off.
@@ -667,6 +672,9 @@ def execute_director_plan_core(
         ui_idx = seg.timeline_index
         if seg.task_key == "v2v" and bool(getattr(seg, "remake_enabled", False)):
             from .viggle_remake import run_v2v_remake_segment
+
+            if codecopsd is not None:
+                reports.append(f"Segment {seg.index + 1} CodecOPSD bypassed (stock V2V Remake pipeline).")
 
             remake_meta = {
                 "frames_label": frames_label(seg),
@@ -886,6 +894,9 @@ def execute_director_plan_core(
             if prev_av is None and prev_tail is None:
                 if protection is not None:
                     raise ValueError(f"Geiru segment {seg.index + 1}: previous sampled AV and frames are unavailable.")
+                if seg.index in getattr(plan, "codecopsd_cache", {}):
+                    raise ValueError(f"CodecOPSD segment {seg.index + 1}: include segment {prev_idx + 1} "
+                                     "in this run to rebuild its continuity cache.")
                 reports.append(
                     f"Segment {seg.index + 1}/{timeline_seg_total}: "
                     "上一段无有效缓存，已跳过段间引导"
@@ -1011,7 +1022,7 @@ def execute_director_plan_core(
         ) and audio_vae is None:
             raise ValueError("r2v/v2v/rv2v / reference conditioning requires audio_vae input.")
 
-        # Always build via official MiniMaxH3ImageToVideo / ReferenceToVideo.
+        codec_segment = codecopsd.segment(plan, seg) if codecopsd is not None else None
         t_cond = time.perf_counter()
         positive, negative, latent, task_hint = run_minimax_conditioning(
             clip=clip,
@@ -1029,8 +1040,17 @@ def execute_director_plan_core(
             ref_video_audios=ref_video_audios,
             ref_audios=ref_audios,
             ref_image_size=official_ref_image_size(resolve_ref_image_size(seg, plan)),
+            codecopsd=codec_segment,
         )
         cond_s = time.perf_counter() - t_cond
+        if codec_segment is not None:
+            if codec_segment.bypass:
+                reports.append(f"Segment {seg.index + 1} CodecOPSD bypassed ({codec_segment.bypass}).")
+                codec_segment = None
+            elif skip_first_sample:
+                reports.append(f"Segment {seg.index + 1} CodecOPSD first-pass cache hit.")
+            else:
+                reports.append(f"Segment {seg.index + 1} CodecOPSD encoded in {cond_s:.2f}s.")
 
         from .semantic_bridge import apply_semantic_bridge
 
@@ -1400,6 +1420,7 @@ def execute_director_plan_core(
                 canvas_width=ctx_w,
                 canvas_height=ctx_h,
                 stage_protection=stage_protection,
+                codecopsd=codec_segment,
             )
             if isinstance(low_carry, dict) and "samples" in low_carry:
                 completed_low_carry[seg.index] = low_carry
@@ -1432,6 +1453,7 @@ def execute_director_plan_core(
                     after_shift=after_shift,
                     shift_cache=shift_cache,
                     prepare_sample=guard.prepare if guard is not None else None,
+                    codecopsd=codec_segment,
                 )
                 if guard is not None:
                     samples, note = guard.finish(samples)

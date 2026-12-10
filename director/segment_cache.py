@@ -35,6 +35,7 @@ log = logging.getLogger("ComfyUI-MiniMaxH3-Director.director.cache")
 
 SOURCE_VIDEO_FP_KEY = "source_video"
 SAMPLE_EXTENSION_FP_KEY = "sampling_extension"
+CODECOPSD_FP_KEY = "codecopsd"
 SELFLIFT_LOW_VIDEO_KEY = "selflift_low_video"
 
 # External-group (graph-wired i2v_groups / r2v_groups) identity. Stamped by
@@ -133,8 +134,14 @@ def _reject_source_stale(
     seg_index: int,
     quiet: bool = False,
 ) -> bool:
-    if SAMPLE_EXTENSION_FP_KEY in expected or (isinstance(stored, dict) and SAMPLE_EXTENSION_FP_KEY in stored):
+    stored_meta = stored if isinstance(stored, dict) else {}
+    if stored_meta.get("incomplete"):
+        return True
+    strict_keys = (SAMPLE_EXTENSION_FP_KEY, CODECOPSD_FP_KEY)
+    if any(key in expected or key in stored_meta for key in strict_keys):
         # A sampling extension requires an exact match, including its source revisions.
+        if not quiet and stored != expected and (CODECOPSD_FP_KEY in expected or CODECOPSD_FP_KEY in stored_meta):
+            log.info("[H3 Director][CodecOPSD] segment %d cache miss (fingerprint mismatch).", seg_index + 1)
         return stored != expected
     if not source_identity_changed(stored, expected):
         return False
@@ -326,6 +333,9 @@ def _segment_identity_fingerprint(seg: SegmentPlan, plan: DirectorPlan) -> dict[
         ),
     }
     extension = getattr(plan, "sampling_extension", None)
+    codecopsd = getattr(plan, "codecopsd_cache", {}).get(seg.index)
+    if codecopsd is not None:
+        payload[CODECOPSD_FP_KEY] = codecopsd
     if extension is not None:
         from .audio_export import resolve_segment_audio_mode
 
@@ -391,7 +401,8 @@ def segment_cache_fingerprint(seg: SegmentPlan, plan: DirectorPlan) -> dict[str,
     """Stable identity for a segment — cache invalidates when edit params change."""
     fp = (
         first_pass_cache_fingerprint(seg, plan)
-        if getattr(plan, "sampling_extension", None) is not None
+        if (getattr(plan, "sampling_extension", None) is not None
+            or seg.index in getattr(plan, "codecopsd_cache", {}))
         else _segment_identity_fingerprint(seg, plan)
     )
     from .refine_pack import refine_fingerprint
@@ -573,6 +584,17 @@ def _store_segment_frames(
     _drop_ffv1_frames(root, idx, first_pass=first_pass)
 
 
+def _codecopsd_cache_write(meta_path: Path, fp: dict) -> bool:
+    if CODECOPSD_FP_KEY in fp:
+        return True
+    # Turning CodecOPSD off can overwrite a previously accelerated slot.
+    try:
+        stored = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(stored, dict) and (CODECOPSD_FP_KEY in stored or bool(stored.get("incomplete")))
+
+
 def save_segment_cache(
     node_id: str | None,
     seg: SegmentPlan,
@@ -606,18 +628,22 @@ def save_segment_cache(
     latent_path = root / f"seg_{idx:04d}.av.pt"
     handoff_path = root / f"seg_{idx:04d}.handoff.json"
     audio_path = root / f"seg_{idx:04d}.audio.pt"
+    codec_write = _codecopsd_cache_write(meta_path, fp)
+    transactional = protected or codec_write
     try:
         text = json.dumps(fp, ensure_ascii=False, sort_keys=True)
-        if protected:
-            pending = json.dumps({SAMPLE_EXTENSION_FP_KEY: fp[SAMPLE_EXTENSION_FP_KEY], "incomplete": True})
+        if transactional:
+            pending = json.dumps({"incomplete": True})
             _write_via_temp(meta_path, lambda p: p.write_text(pending, encoding="utf-8"))
         payload = _frames_to_disk(tensor)
         _store_segment_frames(root, idx, payload, first_pass=False, plan=plan)
-        if not protected:
+        if not transactional:
             _write_via_temp(meta_path, lambda p: p.write_text(text, encoding="utf-8"))
         if av_latent is not None and isinstance(av_latent, dict) and "samples" in av_latent:
             cpu_latent = _av_latent_to_cpu(av_latent)
             _write_via_temp(latent_path, lambda p: torch.save(cpu_latent, p))
+        elif codec_write and replace_audio:
+            latent_path.unlink(missing_ok=True)
         if handoff:
             _write_via_temp(
                 handoff_path,
@@ -626,17 +652,20 @@ def save_segment_cache(
                     encoding="utf-8",
                 ),
             )
+        elif codec_write and replace_audio:
+            handoff_path.unlink(missing_ok=True)
         audio_cpu = _audio_payload_to_cpu(audio)
         if audio_cpu is not None:
             _write_via_temp(audio_path, lambda p: torch.save(audio_cpu, p))
         elif replace_audio:
             # Fresh sample with no waveform — drop stale audio from an older run.
-            if protected:
+            if transactional:
                 audio_path.unlink(missing_ok=True)
             else:
                 _safe_unlink(audio_path)
-        if protected:
+        if transactional:
             _write_via_temp(meta_path, lambda p: p.write_text(text, encoding="utf-8"))
+        if protected:
             log.info("Segment %d protected cache committed revision=%s", idx + 1, (handoff or {}).get("sampling_revision"))
         log.debug(
             "Cached segment %d for node %s (%d frames%s%s)",
@@ -815,14 +844,16 @@ def load_first_pass_av_latent(
     if not latent_path.is_file():
         return None
     try:
+        expected = first_pass_cache_fingerprint(seg, plan)
         if meta_path.is_file():
             stored = json.loads(meta_path.read_text(encoding="utf-8"))
-            expected = first_pass_cache_fingerprint(seg, plan)
             if stored != expected:
                 if _reject_source_stale(stored, expected, seg_index=idx, quiet=True):
                     return None
                 if not allow_stale:
                     return None
+        elif CODECOPSD_FP_KEY in expected:
+            return None
         payload = torch.load(latent_path, map_location="cpu", weights_only=False)
         if not isinstance(payload, dict) or "samples" not in payload:
             return None
@@ -851,14 +882,16 @@ def load_first_pass_low_carry(
     if not low_path.is_file():
         return None
     try:
+        expected = first_pass_cache_fingerprint(seg, plan)
         if meta_path.is_file():
             stored = json.loads(meta_path.read_text(encoding="utf-8"))
-            expected = first_pass_cache_fingerprint(seg, plan)
             if stored != expected:
                 if _reject_source_stale(stored, expected, seg_index=idx, quiet=True):
                     return None
                 if not allow_stale:
                     return None
+        elif CODECOPSD_FP_KEY in expected:
+            return None
         payload = torch.load(low_path, map_location="cpu", weights_only=False)
         if not isinstance(payload, dict) or "samples" not in payload:
             return None
@@ -972,7 +1005,7 @@ def load_segment_cache(
                     idx + 1,
                     diff[:8],
                 )
-        elif not allow_stale or SAMPLE_EXTENSION_FP_KEY in expected:
+        elif not allow_stale or SAMPLE_EXTENSION_FP_KEY in expected or CODECOPSD_FP_KEY in expected:
             log.info(
                 "Segment %d cache missing meta; re-run this segment to refresh.",
                 idx + 1,
@@ -1045,11 +1078,15 @@ def save_first_pass_cache(
     latent_path = root / f"seg_{idx:04d}.pre.av.pt"
     handoff_path = root / f"seg_{idx:04d}.pre.handoff.json"
     low_path = root / f"seg_{idx:04d}.pre.low.pt"
+    transactional = _codecopsd_cache_write(meta_path, fp)
     try:
+        text = json.dumps(fp, ensure_ascii=False, sort_keys=True)
+        if transactional:
+            _write_via_temp(meta_path, lambda p: p.write_text('{"incomplete": true}', encoding="utf-8"))
         cpu_latent = _av_latent_to_cpu(av_latent)
         _write_via_temp(latent_path, lambda p: torch.save(cpu_latent, p))
-        text = json.dumps(fp, ensure_ascii=False, sort_keys=True)
-        _write_via_temp(meta_path, lambda p: p.write_text(text, encoding="utf-8"))
+        if not transactional:
+            _write_via_temp(meta_path, lambda p: p.write_text(text, encoding="utf-8"))
         if handoff:
             _write_via_temp(
                 handoff_path,
@@ -1058,14 +1095,24 @@ def save_first_pass_cache(
                     encoding="utf-8",
                 ),
             )
+        elif transactional:
+            handoff_path.unlink(missing_ok=True)
         if isinstance(frames, torch.Tensor) and frames.numel() > 0:
             payload = _frames_to_disk(frames)
             _store_segment_frames(root, idx, payload, first_pass=True, plan=plan)
+        elif transactional:
+            _frames_path(root, idx, first_pass=True).unlink(missing_ok=True)
+            _legacy_frames_path(root, idx, first_pass=True).unlink(missing_ok=True)
         if isinstance(low_carry, dict) and "samples" in low_carry:
             cpu_low = _av_latent_to_cpu(low_carry)
             _write_via_temp(low_path, lambda p: torch.save(cpu_low, p))
         elif low_path.is_file():
-            _safe_unlink(low_path)
+            if transactional:
+                low_path.unlink()
+            else:
+                _safe_unlink(low_path)
+        if transactional:
+            _write_via_temp(meta_path, lambda p: p.write_text(text, encoding="utf-8"))
         log.debug(
             "Cached first-pass segment %d for node %s (seed=%s)",
             idx + 1,
@@ -1138,11 +1185,13 @@ def load_first_pass_frames_stale(
     if not _frames_exist(root, idx, first_pass=True):
         return None
     try:
+        expected = first_pass_cache_fingerprint(seg, plan)
         if meta_path.is_file():
             stored = json.loads(meta_path.read_text(encoding="utf-8"))
-            expected = first_pass_cache_fingerprint(seg, plan)
             if _reject_source_stale(stored, expected, seg_index=idx, quiet=True):
                 return None
+        elif CODECOPSD_FP_KEY in expected:
+            return None
         frames = _load_frames(root, idx, first_pass=True)
         if frames is None:
             return None

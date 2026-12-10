@@ -21,7 +21,13 @@ Enable **Adaptive Context Noise** to use the configured Context Noise as a ceili
 2. Select the H3 3D latent upscaler in SelfLift. Put the weights in `ComfyUI/models/latent_upscale_models/` and use Euler. With eight steps, a scale of 0.5 and two high-resolution steps give six low-resolution steps, a 3D lift, and two high-resolution steps.
 
 
-[Installation and updates](#installation) · [Architecture](docs/geiru/ARCHITECTURE.md) · [Cloud validation](docs/geiru/CLOUD_TEST.md)
+[Installation and updates](#installation) · [Architecture](docs/geiru/ARCHITECTURE.md)
+
+### Optional CodecOPSD reference acceleration
+
+Wire **H3 Director CodecOPSD** into `MiniMaxH3Director.codecopsd` and select the CodecOPSD H3 Ref2VA LoRA from `models/loras/`. The Director can prune reference tokens and apply reference-row LoRA in R2V, RV2V, and standard V2V. Geiru and SelfLift retain their respective configuration inputs.
+
+[Setup and settings](docs/codecopsd/README_EN.md) · [Compatibility](docs/codecopsd/COMPATIBILITY.md) · [Example](example_workflows/RV2V_CodecOPSD_Geiru_SelfLift.json)
 
 ![MiniMaxH3Director workflow screenshot](docs/screenshot.png)
 
@@ -102,7 +108,7 @@ Refine `nvidia_rtx_vsr` needs an NVIDIA GPU: `pip install nvidia-vfx --extra-ind
 Use the Python environment that starts ComfyUI. Adjust the installation path as needed.
 
 ```bash
-cd /root/ComfyUI/custom_nodes
+cd /path/to/ComfyUI/custom_nodes
 git clone --recurse-submodules https://github.com/Undefined-Index/ComfyUI_MiniMaxH3_Director_Geiru.git
 cd ComfyUI_MiniMaxH3_Director_Geiru
 python -m pip install -r requirements-geiru.txt

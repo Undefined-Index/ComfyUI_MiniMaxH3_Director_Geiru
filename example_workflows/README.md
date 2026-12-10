@@ -9,6 +9,9 @@
 | `minimax_h3_director_r2v.json` | r2v | **ref2va** | 参考改视频；素材组：图片1–9 / 音频1–3 / 视频1–3 |
 | `minimax_h3_director_v2v.json` | v2v | **ref2va** | 源视频编辑；导演台上传视频并分段（同 Bernini v2v） |
 | `minimax_h3_director_rv2v.json` | rv2v | **ref2va** | 参考改视频；源视频 + 图片1–9 |
+| [RV2V_CodecOPSD.json](RV2V_CodecOPSD.json) | rv2v | **ref2va** | CodecOPSD 参考剪枝和 reference-only LoRA |
+| [RV2V_CodecOPSD_Geiru.json](RV2V_CodecOPSD_Geiru.json) | rv2v | **ref2va** | 加接 Geiru，已有 24 fps、两段和 22 帧上下文设置 |
+| [RV2V_CodecOPSD_Geiru_SelfLift.json](RV2V_CodecOPSD_Geiru_SelfLift.json) | rv2v | **ref2va** | 加接 SelfLift，在节点中选择已有的 3D latent 放大权重 |
 | `minimax_h3_director_external_groups_i2v.json` | fl2v | fl2va | 外部 Group（Image to Video）→ Combine → Director.`i2v_groups`；时长/素材以接线为准 |
 | `minimax_h3_director_external_groups_r2v.json` | r2v | **ref2va** | 外部 Group（Reference to Video）→ Combine → Director.`r2v_groups`；可用「选择运行」勾选组序 |
 | `minimax_h3_director_二采_加速.json` | r2v | **ref2va** | 外接 **MiniMax H3 Director Refine** → Director.`refine`（SIGMAS + H3 latent）。`images` 为二采后成片，`images_pre_refine` 为一采对比片 |

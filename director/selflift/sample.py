@@ -211,6 +211,7 @@ def sample_selflift_stage(
     canvas_width: int = 0,
     canvas_height: int = 0,
     stage_protection=None,
+    codecopsd=None,
 ):
     """Run low-res prefix + 3D lift + high-res tail. Returns (high_av, low_carry)."""
     def notify(phase: str, value: float) -> None:
@@ -226,6 +227,8 @@ def sample_selflift_stage(
         with context as guard:
             sampled = sample_single_stage(
                 prepare_sample=guard.prepare if guard is not None else None,
+                codecopsd=codecopsd,
+                codec_stage=stage,
                 **kwargs,
             )
             if guard is not None:

@@ -4,6 +4,7 @@ Based on ComfyUI official MiniMax H3 support (PR #15224 / #15228).
 Director code is licensed under Apache-2.0. The Geiru integration is GPL-3.0-only.
 """
 
+from .codecopsd_acceleration.config import H3DirectorCodecOPSD
 from .geiru_protection.nodes import H3DirectorGeiruProtection
 from .nodes.conditioning import (
     MiniMaxH3DirectorConditioning,
@@ -23,6 +24,7 @@ from .nodes.director_groups import (
 
 NODE_CLASS_MAPPINGS = {
     "MiniMaxH3Director": MiniMaxH3Director,
+    "H3DirectorCodecOPSD": H3DirectorCodecOPSD,
     "H3DirectorGeiruProtection": H3DirectorGeiruProtection,
     "MiniMaxH3DirectorRefine": MiniMaxH3DirectorRefine,
     "MiniMaxH3DirectorSelfLift": MiniMaxH3DirectorSelfLift,
@@ -42,6 +44,7 @@ NODE_CLASS_MAPPINGS = {
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxH3Director": "MiniMaxH3Director",
+    "H3DirectorCodecOPSD": "H3 Director CodecOPSD",
     "H3DirectorGeiruProtection": "H3 Director Geiru Protection",
     "MiniMaxH3DirectorRefine": "MiniMax H3 Director Refine",
     "MiniMaxH3DirectorSelfLift": "MiniMax H3 Director SelfLift",
